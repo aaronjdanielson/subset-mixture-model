@@ -174,6 +174,14 @@ class SMM:
         e["cell"] = [self.encoder_.label(s, c) for s, c in zip(e["subset"], e["cell"])]
         return e
 
+    def explain_observations(self, row_df, group_by="shared_features", baseline=None):
+        """Which training observations one forecast rests on: the forecast mean equals
+        sum_i A_i(x) y_i exactly, with A(x) >= 0 summing to 1 (see `smm.provenance`).
+        Returns signed contributions A_i (y_i - baseline), grouped by the exact set of
+        features each training row shares with the input (group_by=None: per row)."""
+        from .provenance import explain_observations
+        return explain_observations(self, row_df, group_by=group_by, baseline=baseline)
+
     def cell_table(self, subset, sort_by="n", top_k=30):
         subset = tuple(subset)
         lookup = self.predictor_.subset_maker.lookup
@@ -204,7 +212,7 @@ class SMM:
         min_n = np.where(mask, n, np.inf).min(axis=1)
         min_n = np.where(np.isfinite(min_n), min_n, 0)
         v = self.predictor_._variance(c, self.sigma_pi_)
-        epi = (v["B"] + v["C"] + v["D"]) / np.maximum(v["total"], 1e-12)
+        epi = (v["B"] + v["C"]) / np.maximum(v["total"], 1e-12)
         return pd.DataFrame({"valid_subset_mass": c["valid_mass"], "min_cell_n": min_n.astype(int),
                              "n_eff": n_eff, "fallback_used": c["none_valid"],
                              "epistemic_share": epi})

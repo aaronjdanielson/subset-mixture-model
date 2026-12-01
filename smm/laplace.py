@@ -55,11 +55,14 @@ def compute_posterior_covariance(eta_hat, cf, alpha, tol_rel: float = 1e-8):
 
 def predict_with_uncertainty(predictor, sigma_pi, df, return_components: bool = False):
     """
-    Predictive mean and standard deviation from the four-part variance.
+    Predictive mean and standard deviation of the fitted mixture.
 
-    Returns (mean, std). If return_components, also returns aleatoric std
-    (within-cell, term A) and epistemic std (cell-estimation + resolution
-    disagreement + weight uncertainty, terms B+C+D).
+    Returns (mean, std) with std^2 = A + B + C, the variance of the fitted mixture.
+    If return_components, also returns aleatoric std (within-cell, term A) and
+    epistemic std (cell-estimation + resolution disagreement, terms B + C). The
+    fitted-mean sensitivity D under Laplace weight uncertainty is not part of std;
+    get it from `predictor.predictive_variance(df, sigma_pi, return_components=True)["D"]`
+    (see `SubsetMixturePredictor._variance`).
     """
     comp = predictor.predictive_variance(df, sigma_pi=sigma_pi, return_components=True)
     mean = comp["mean"]
@@ -67,7 +70,7 @@ def predict_with_uncertainty(predictor, sigma_pi, df, return_components: bool = 
     if not return_components:
         return mean, std
     aleatoric = np.sqrt(np.maximum(comp["A"], 0.0))
-    epistemic = np.sqrt(np.maximum(comp["B"] + comp["C"] + comp["D"], 0.0))
+    epistemic = np.sqrt(np.maximum(comp["B"] + comp["C"], 0.0))
     return mean, std, aleatoric, epistemic
 
 

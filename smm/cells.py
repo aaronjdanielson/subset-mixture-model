@@ -170,6 +170,15 @@ def plugin_params(ybar, var, eps: float = 1e-9):
 # --------------------------------------------------------------------------- #
 #  Student-t density / cdf  (torch for training, numpy for inference)
 # --------------------------------------------------------------------------- #
+# Components with df at or above this threshold are evaluated with the exact
+# Gaussian density. The plug-in Gaussian is stored as a Student-t with df=1e8;
+# in float32, (df/2 + 1/2) and df/2 round to the same number there, so the
+# Student-t normalizer lgamma((df+1)/2) - lgamma(df/2) collapses from ~8.86 to 0
+# and inflates the NLL by ~8.86 nats. The t-to-Gaussian error at df >= 1e7 is
+# O(z^4 / df), far below reporting precision.
+GAUSSIAN_DF = 1e7
+
+
 def student_t_logpdf(y, loc, scale2, df):
     """
     Log density of a location-scale Student-t, elementwise (torch).
@@ -177,33 +186,46 @@ def student_t_logpdf(y, loc, scale2, df):
     log t_nu(y | loc, s^2) =
         lgamma((nu+1)/2) - lgamma(nu/2) - 0.5 log(nu pi s^2)
         - (nu+1)/2 * log(1 + (y-loc)^2 / (nu s^2)).
+
+    The lgamma difference is computed in float64 (it cancels catastrophically in
+    float32 for large nu), and components with nu >= GAUSSIAN_DF use the exact
+    Gaussian log density.
     """
+    df = torch.as_tensor(df, dtype=torch.as_tensor(scale2).dtype)
     z2 = (y - loc) ** 2 / scale2
     half_df = 0.5 * df
-    return (
-        torch.lgamma(half_df + 0.5)
-        - torch.lgamma(half_df)
+    hd = half_df.double()
+    log_norm = (torch.lgamma(hd + 0.5) - torch.lgamma(hd)).to(z2.dtype)
+    t_lp = (
+        log_norm
         - 0.5 * torch.log(df * math.pi * scale2)
         - (half_df + 0.5) * torch.log1p(z2 / df)
     )
+    gauss_lp = -0.5 * torch.log(2.0 * math.pi * scale2) - 0.5 * z2
+    return torch.where(df >= GAUSSIAN_DF, gauss_lp, t_lp)
 
 
 def student_t_logpdf_np(y, loc, scale2, df):
-    """Numpy version of `student_t_logpdf` (for inference / scoring)."""
+    """Numpy version of `student_t_logpdf` (for inference / scoring), in float64."""
     from scipy.special import gammaln
 
+    y, loc, scale2, df = (np.asarray(a, dtype=np.float64) for a in (y, loc, scale2, df))
     z2 = (y - loc) ** 2 / scale2
     half_df = 0.5 * df
-    return (
+    t_lp = (
         gammaln(half_df + 0.5)
         - gammaln(half_df)
         - 0.5 * np.log(df * np.pi * scale2)
         - (half_df + 0.5) * np.log1p(z2 / df)
     )
+    gauss_lp = -0.5 * np.log(2.0 * np.pi * scale2) - 0.5 * z2
+    return np.where(df >= GAUSSIAN_DF, gauss_lp, t_lp)
 
 
 def student_t_cdf_np(y, loc, scale2, df):
-    """CDF of a location-scale Student-t (numpy, via scipy)."""
-    from scipy.stats import t as _t
+    """CDF of a location-scale Student-t (numpy, via scipy), in float64."""
+    from scipy.stats import norm as _norm, t as _t
 
-    return _t.cdf((y - loc) / np.sqrt(scale2), df=df)
+    y, loc, scale2, df = (np.asarray(a, dtype=np.float64) for a in (y, loc, scale2, df))
+    z = (y - loc) / np.sqrt(scale2)
+    return np.where(df >= GAUSSIAN_DF, _norm.cdf(z), _t.cdf(z, df=np.minimum(df, GAUSSIAN_DF)))
