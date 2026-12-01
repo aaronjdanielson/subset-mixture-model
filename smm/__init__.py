@@ -36,7 +36,7 @@ from .gating import ReliabilityGateConfig
 from .hr_smm import HRSMM, compare_hrsmm_variants
 
 # Universe-Discovery SMM is EXPERIMENTAL and deactivated from the public API.
-# A synthetic evaluation (paper/universe_discovery_smm.tex, Sec. "Empirical
+# A synthetic evaluation (paper/legacy/universe_discovery_smm.tex, Sec. "Empirical
 # assessment") showed it recovers planted high-order structure and compresses the
 # model, but does not improve aggregate accuracy over a fixed order-restricted SMM
 # or gradient boosting on the regimes tested. The code is retained for research

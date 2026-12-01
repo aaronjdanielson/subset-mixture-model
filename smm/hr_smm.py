@@ -6,7 +6,7 @@ An extension of SMM with two independently-ablatable changes:
   (2) row-specific reliability-adjusted weights    -- an optional gate.
 
 Recommended default: hierarchy ON, gate OFF (the default). A multi-seed ablation
-(paper/smm_performance_extensions.tex, Sec. "Empirical evaluation") shows the
+(paper/legacy/smm_performance_extensions.tex, Sec. "Empirical evaluation") shows the
 hierarchical cells drive the gains -- beating gradient boosting on NLL across all
 six benchmarks -- while the reliability gate adds no meaningful gain there, so it
 is disabled by default:

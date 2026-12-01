@@ -9,7 +9,7 @@ partition estimators*—one per non-empty feature subset—and returns a full
 predictive distribution together with a transparent account of *why* each
 prediction has the value and the uncertainty it does.
 
-Version 0.2 upgrades the method to be genuinely probabilistic:
+SMM is a genuinely probabilistic method:
 
 - **Cross-fitted weights** — subset cell means are multiway target encodings, so
   the mixture weights are learned on out-of-fold statistics to avoid target
@@ -125,7 +125,71 @@ Lower-level building blocks are also exported: `SubsetMaker`, `crossfit_componen
 `NIGPrior`, `weight_table`, `weight_diagnostics`, `calibration_stats`.
 
 To reproduce the first-version plug-in behavior, use
-`SMM(..., mode="plugin", cross_fit=False, kappa0=0)`.
+`SMM(..., mode="plugin", cross_fit=False)`.
+
+---
+
+## Subset priors, raw categoricals, and reports
+
+**Raw categorical columns** are accepted directly — SMM encodes them internally and
+preserves labels, so `explain()` and `cell_table()` show `arena=MSG, day=Saturday`
+rather than integer codes.
+
+**Control the prior over subsets** with a chainable `SubsetPrior`:
+
+```python
+from smm import SMM, SubsetPrior
+
+prior = (SubsetPrior.order_decay(lam=0.6, strength=0.5)          # favor low order
+         .boost_subset(("arena", "day", "month"), factor=4.0)    # domain belief
+         .penalize_order_ge(5, factor=0.2)
+         .exclude_contains("leaky_feature"))                     # hard governance mask
+
+model = SMM(features, target, subset_prior=prior).fit(train, val)
+```
+
+Bases: `uniform`, `order_decay`, `prefer_orders`. Soft modifiers: `boost_subset`,
+`boost_features`, `boost_group_interactions`, `penalize_order_ge`. Hard masks:
+`exclude_contains`, `exclude_order_ge`, `include_only`.
+
+**Inspection & governance utilities:**
+
+| Method | What it shows |
+|---|---|
+| `.explain(row, centered=True, by_order=)` | per-subset (or per-order) local contributions as *lift vs. baseline* |
+| `.cell_table(subset, sort_by=)` | the learned NIG cells: `n`, posterior mean, predictive sd, shrinkage |
+| `.reliability_report(df)` | per-row valid-subset mass, effective cell support `n_eff`, fallback flag |
+| `.weight_intervals() / .order_mass_intervals()` | Laplace posterior intervals on weights / order mass `M_k` |
+| `.calibration_stats(df, y) / .pit(df, y)` | exact-mixture coverage and PIT values |
+| `.interval(df, include_weight_uncertainty=True)` | intervals inflated for mixture-weight uncertainty |
+| `compare_smm_variants(train, test, features, target)` | one-call table over plug-in / NIG / cross-fit / uniform / best-subset |
+
+---
+
+## Hierarchical SMM (experimental)
+
+`HRSMM` is a drop-in `SMM` subclass that shrinks each higher-order cell toward its
+lower-order **parents** (an inverse-variance mixture of the immediate parent cells)
+instead of only toward the global mean, with the shrinkage strength growing with
+interaction order. Across the paper's benchmarks the parent-centered cells improve
+distributional accuracy (NLL), so the recommended configuration is **hierarchy on**;
+an optional row-local reliability gate is available but is neutral on those datasets
+and off by default.
+
+```python
+from smm import HRSMM, HierarchicalCellConfig, compare_hrsmm_variants
+
+model = HRSMM(features, "y",
+              hierarchy=HierarchicalCellConfig(order_gamma=0.5)).fit(train, val)
+model.predict(test); model.nll(test, y); model.interval(test)   # same API as SMM
+
+# ablation ladder: {smm, hierarchy_only, gate_only, full}
+compare_hrsmm_variants(train, test, features, "y", val_df=val)
+```
+
+It shares SMM's exact-mixture predictive, cross-fitting, and diagnostics. It is
+experimental: the interface may change, and for a stable, well-characterized model the
+plain `SMM` remains the default.
 
 ---
 

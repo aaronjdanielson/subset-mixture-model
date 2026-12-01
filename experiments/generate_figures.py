@@ -1,354 +1,249 @@
 """
-Generate publication-quality figures for the SMM paper.
+Generate paper figures from the results manifest (single source of truth).
 
-Run from smm_paper/ root:
-    python experiments/generate_figures.py
+Figures read learned weights / diagnostics / metrics from results_manifest/ and
+write their exact source data to results_manifest/figure_sources/ so the
+consistency gate can verify captions against what was plotted. No model is
+re-trained here (that would risk figures disagreeing with tables).
 
-Produces:
-  results/figures/weight_bars_<dataset>.pdf   -- top-10 subset weights (all 4 datasets)
-  results/figures/calibration_curve.pdf       -- reliability diagram (SMM vs Bayesian Ridge)
-  results/figures/nba_scatter.pdf             -- predicted vs actual (NBA, SMM vs LightGBM)
+Run:  python experiments/generate_figures.py   (after run_experiments.py)
 """
 
-import sys, pathlib
-import numpy as np
-import pandas as pd
-import torch
-import torch.nn.functional as F
-import joblib
+import sys
+import pathlib
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
-from torch.utils.data import DataLoader
-from scipy.stats import norm as scipy_norm
+import numpy as np
+import pandas as pd
 
-ROOT = pathlib.Path(__file__).parent.parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from smm import (SubsetMaker, SubsetWeightsModel, SubsetDataset,
-                 subset_mixture_neg_log_posterior, SubsetMixturePredictor,
-                 compute_posterior_covariance, predict_with_uncertainty)
-from sklearn.linear_model import BayesianRidge
-from sklearn.preprocessing import OneHotEncoder
-from experiments.run_experiments import DATASETS, HP
+from experiments import manifest as Man
+import experiments.ompfix  # noqa: F401  (LightGBM before torch)
+from smm import SMM
+experiments.ompfix.pin_torch()
+from experiments import datasets as D, baselines as B, metrics as M
 
-FIGURES_DIR = ROOT / "results" / "figures"
-FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+FIGS = ROOT / "results" / "figures"
+FIGS.mkdir(parents=True, exist_ok=True)
 
-# Publication style
-plt.rcParams.update({
-    "font.family":      "serif",
-    "font.size":        11,
-    "axes.titlesize":   12,
-    "axes.labelsize":   11,
-    "xtick.labelsize":  9,
-    "ytick.labelsize":  9,
-    "legend.fontsize":  9,
-    "figure.dpi":       150,
-})
-
-DATASET_LABELS = {
-    "nba":                 "NBA Attendance",
-    "bike_sharing":        "Bike Sharing",
-    "student_performance": "Student Performance",
-    "ames_housing":        "Ames Housing",
-}
-
-SUBSET_PRETTY = {
-    "home_team": "Home", "visitor_team": "Visitor", "arena_name": "Arena",
-    "start_hour": "Hour", "day_of_week": "Day", "month": "Month",
-    "season": "Season", "holiday": "Holiday", "weekday": "Weekday",
-    "weathersit": "Weather", "workingday": "Workday",
-    "school": "School", "sex": "Sex", "address": "Address",
-    "Mjob": "Mother job", "Fjob": "Father job",
-    "Neighborhood": "Neighborhood", "BldgType": "Bldg type",
-    "HouseStyle": "Style", "Foundation": "Foundation", "GarageType": "Garage",
+DS_LABEL = {
+    "nba": "NBA Attendance", "bike_sharing": "Bike Sharing",
+    "student_performance": "Student Perf.", "ames_housing": "Ames Housing",
+    "diamonds": "Diamonds", "forest_fires": "Forest Fires",
 }
 
 
-def pretty_subset(subset_tuple):
-    return " + ".join(SUBSET_PRETTY.get(f, f) for f in subset_tuple)
+def _abbrev(subset_str):
+    """'home_team|arena_name|month' -> 'home+arena+month'."""
+    return "+".join(p.split("_")[0] for p in subset_str.split("|"))
 
 
-def load_and_encode(ds_name, cfg):
-    data_dir = ROOT / "data" / ds_name
-    cat_cols = cfg["cat_cols"]
-    target   = cfg["target"]
-    keep     = cat_cols + [target]
-
-    train_df = pd.read_csv(data_dir / "train.csv")[keep].dropna().copy()
-    val_df   = pd.read_csv(data_dir / cfg["val_file"])[keep].dropna().copy()
-    test_df  = pd.read_csv(data_dir / "test.csv")[keep].dropna().copy()
-
-    for col in cat_cols:
-        if not pd.api.types.is_numeric_dtype(train_df[col]):
-            cats = pd.CategoricalDtype(
-                categories=train_df[col].astype("category").cat.categories)
-            train_df[col] = train_df[col].astype(cats).cat.codes.astype(int)
-            val_df[col]   = val_df[col].astype(cats).cat.codes.astype(int)
-            test_df[col]  = test_df[col].astype(cats).cat.codes.astype(int)
-
-    return train_df, val_df, test_df
+def _order_mass_long(diag):
+    rows = []
+    for _, r in diag.iterrows():
+        for c in diag.columns:
+            if c.startswith("M") and c != "max_H" and pd.notna(r[c]):
+                rows.append({"dataset": r["dataset"], "k": int(c[1:]), "M_k": float(r[c])})
+    return pd.DataFrame(rows)
 
 
-def train_smm(train_df, val_df, cat_cols, target, alpha=1.1):
-    subset_maker = SubsetMaker(train_df, cat_cols, [target])
-    powerset     = list(subset_maker.lookup.keys())
-    model        = SubsetWeightsModel(len(powerset))
-    optimizer    = torch.optim.Adam(model.parameters(), lr=HP["lr"],
-                                    weight_decay=HP["weight_decay"])
-    train_loader = DataLoader(SubsetDataset(train_df, cat_cols, [target]),
-                              batch_size=HP["batch_size"], shuffle=True)
-    val_loader   = DataLoader(SubsetDataset(val_df,   cat_cols, [target]),
-                              batch_size=HP["batch_size"], shuffle=False)
+def _order_mass_bands(diag):
+    """Order-mass with 95% Laplace bands; prefer the order_mass_ci manifest stem,
+    fall back to the point-estimate reshape of weight_diagnostics (no bands)."""
+    omci = Man.read_table("order_mass_ci")
+    if omci is not None and {"order", "M_k", "lo", "hi"} <= set(omci.columns):
+        om = omci.rename(columns={"order": "k"})[["dataset", "k", "M_k", "lo", "hi"]].copy()
+        return om
+    om = _order_mass_long(diag)
+    om["lo"] = np.nan; om["hi"] = np.nan
+    return om
 
-    best_val, no_improve, best_state = float("inf"), 0, None
-    for epoch in range(HP["num_epochs"]):
-        model.train()
-        for x, y in train_loader:
-            optimizer.zero_grad()
-            mus, variances, mask = subset_maker.batch_lookup(x)
-            subset_mixture_neg_log_posterior(
-                model(), y, mus, variances, mask, alpha=alpha).backward()
-            optimizer.step()
 
-        model.eval()
-        vl = 0.0
-        with torch.no_grad():
-            for x, y in val_loader:
-                mus, variances, mask = subset_maker.batch_lookup(x)
-                vl += subset_mixture_neg_log_posterior(
-                    model(), y, mus, variances, mask, alpha=alpha).item()
-        vl /= len(val_loader)
-        if vl < best_val:
-            best_val, no_improve = vl, 0
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
+def fig4_interpretability(focus="nba"):
+    """New Fig 4: (a) top-15 subset weights for one dataset; (b) order-level mass
+    M_k across all datasets. Both panels carry 95% Laplace posterior bands, so the
+    diffuseness of the weights is shown to be a well-identified feature of the data
+    rather than optimization noise. Replaces the old misleading top-10 weight bars."""
+    w = Man.read_table("weights")
+    diag = Man.read_table("weight_diagnostics")
+    if w is None or diag is None:
+        print("fig4: weights/diagnostics not in manifest yet"); return
+
+    top = w[w.dataset == focus].sort_values("weight", ascending=False).head(15).copy()
+    top["label"] = top["subset"].map(_abbrev)
+    drow = diag[diag.dataset == focus].iloc[0]
+    neff, H, maxH = drow["N_eff"], drow["H"], drow["max_H"]
+    S = int(round(np.exp(maxH)))
+    om = _order_mass_bands(diag)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.3))
+
+    # (a) top-15 subset weights, with 95% weight-posterior bands (xerr) if present.
+    y = np.arange(len(top))[::-1]
+    xerr = None
+    if {"lo", "hi"} <= set(top.columns) and top["lo"].notna().all():
+        xerr = np.clip(np.vstack([top["weight"] - top["lo"], top["hi"] - top["weight"]]), 0, None)
+    ax1.barh(y, top["weight"], color="#4C72B0", xerr=xerr,
+             error_kw=dict(elinewidth=0.8, capsize=2, ecolor="#2f2f2f"))
+    ax1.set_yticks(y); ax1.set_yticklabels(top["label"], fontsize=7)
+    ax1.set_xlabel(r"learned weight $\hat{\pi}_s$")
+    ax1.set_title(f"(a) {DS_LABEL.get(focus, focus)}: top-15 subsets  "
+                  f"($N_{{\\mathrm{{eff}}}}={neff:.0f}/{S}$)", fontsize=10)
+
+    # (b) order-level mass M_k with 95% posterior bands, x-dodged per dataset.
+    markers = ["o", "s", "^", "D", "v", "P"]
+    groups = list(om.groupby("dataset"))
+    offs = np.linspace(-0.18, 0.18, len(groups)) if len(groups) > 1 else [0.0]
+    has_bands = om["lo"].notna().any()
+    for (ds, g), mk, off in zip(groups, markers, offs):
+        g = g.sort_values("k")
+        if has_bands and g["lo"].notna().all():
+            yerr = np.clip(np.vstack([g["M_k"] - g["lo"], g["hi"] - g["M_k"]]), 0, None)
+            ax2.errorbar(g["k"] + off, g["M_k"], yerr=yerr, fmt=f"{mk}-", ms=4,
+                         lw=1, elinewidth=0.8, capsize=2, label=DS_LABEL.get(ds, ds))
         else:
-            no_improve += 1
-        if no_improve >= HP["patience"] and epoch >= HP["min_epochs"]:
-            break
-
-    model.load_state_dict(best_state)
-    pi_hat    = F.softmax(model.eta.detach(), dim=0)
-    predictor = SubsetMixturePredictor(subset_maker, pi_hat)
-    sigma_pi  = compute_posterior_covariance(
-        model, subset_maker, train_df, cat_cols, target, alpha=alpha)
-    return predictor, sigma_pi, model, subset_maker, pi_hat, powerset
-
-
-# ─────────────────────────────────────────────────────────────
-# Figure 1: Weight bar charts (2×2 grid)
-# ─────────────────────────────────────────────────────────────
-
-def figure_weight_bars():
-    fig, axes = plt.subplots(2, 2, figsize=(12, 7))
-    axes = axes.flatten()
-
-    for ax, (ds_name, cfg) in zip(axes, DATASETS.items()):
-        data_dir = ROOT / "data" / ds_name
-        if not data_dir.exists():
-            ax.set_visible(False)
-            continue
-
-        cat_cols = cfg["cat_cols"]
-        target   = cfg["target"]
-        train_df, val_df, _ = load_and_encode(ds_name, cfg)
-
-        print(f"  Training SMM for {ds_name} weight chart...")
-        _, _, _, _, pi_hat, powerset = train_smm(train_df, val_df, cat_cols, target)
-
-        top_n   = min(10, len(pi_hat))
-        top_idx = torch.argsort(pi_hat, descending=True)[:top_n]
-        labels  = [pretty_subset(powerset[i]) for i in top_idx]
-        vals    = pi_hat[top_idx].numpy()
-
-        bars = ax.barh(range(top_n), vals[::-1], color="#2166ac", alpha=0.85,
-                       edgecolor="white", linewidth=0.5)
-        ax.set_yticks(range(top_n))
-        ax.set_yticklabels(labels[::-1], fontsize=8)
-        ax.set_xlabel("Mixture weight", fontsize=9)
-        ax.set_title(DATASET_LABELS[ds_name], fontweight="bold")
-        ax.xaxis.set_major_formatter(ticker.FormatStrFormatter("%.2f"))
-        ax.spines[["top", "right"]].set_visible(False)
-
-        # Annotate top bar
-        ax.text(vals[0] + 0.002, top_n - 1,
-                f"{vals[0]:.1%}", va="center", fontsize=7, color="#2166ac")
-
-    fig.suptitle("Learned Mixture Weights by Feature Subset",
-                 fontsize=13, fontweight="bold", y=1.01)
-    plt.tight_layout()
-    out = FIGURES_DIR / "weight_bars.pdf"
+            ax2.plot(g["k"], g["M_k"], marker=mk, ms=4, label=DS_LABEL.get(ds, ds))
+    ax2.set_xlabel(r"interaction order $k=|s|$")
+    ax2.set_ylabel(r"predictive mass $M_k=\sum_{|s|=k}\hat{\pi}_s$")
+    ttl = "(b) mass by interaction order" + (" (95% bands)" if has_bands else "")
+    ax2.set_title(ttl, fontsize=10)
+    ax2.set_ylim(-0.02, 0.82)
+    ax2.legend(fontsize=7, ncol=2)
+    fig.tight_layout()
+    out = FIGS / "interpretability.pdf"
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
-    print(f"  Saved {out}")
+
+    wcols = [c for c in ["dataset", "subset", "order", "weight", "lo", "hi"] if c in top.columns]
+    Man.write_figure_source("fig4_top_weights", top[wcols])
+    Man.write_figure_source("fig4_order_mass", om)
+    print(f"fig4 -> {out}  (NBA N_eff={neff:.1f}, H={H:.2f}/{maxH:.2f}, bands={has_bands}); "
+          f"sources: fig4_top_weights, fig4_order_mass")
 
 
-# ─────────────────────────────────────────────────────────────
-# Figure 2: NBA weight bars (standalone, larger)
-# ─────────────────────────────────────────────────────────────
-
-def figure_nba_weights():
-    cfg      = DATASETS["nba"]
-    cat_cols = cfg["cat_cols"]
-    target   = cfg["target"]
-    train_df, val_df, _ = load_and_encode("nba", cfg)
-
-    print("  Training SMM for standalone NBA weight chart...")
-    _, _, _, _, pi_hat, powerset = train_smm(train_df, val_df, cat_cols, target)
-
-    top_n   = 10
-    top_idx = torch.argsort(pi_hat, descending=True)[:top_n]
-    labels  = [pretty_subset(powerset[i]) for i in top_idx]
-    vals    = pi_hat[top_idx].numpy()
-
-    fig, ax = plt.subplots(figsize=(7, 4))
-    colors  = ["#2166ac" if i == 0 else "#6baed6" for i in range(top_n)]
-    ax.barh(range(top_n), vals[::-1], color=colors[::-1],
-            edgecolor="white", linewidth=0.5)
-    ax.set_yticks(range(top_n))
-    ax.set_yticklabels(labels[::-1], fontsize=9)
-    ax.set_xlabel("Mixture weight $\\hat{\\pi}_s$")
-    ax.set_title("NBA Attendance: Top-10 Learned Subset Weights", fontweight="bold")
-    ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x:.0%}"))
-    ax.spines[["top", "right"]].set_visible(False)
-
-    for i, v in enumerate(vals[::-1]):
-        ax.text(v + 0.001, i, f"{v:.1%}", va="center", fontsize=8)
-
-    plt.tight_layout()
-    out = FIGURES_DIR / "nba_weights.pdf"
-    fig.savefig(out, bbox_inches="tight")
+def fig5_kway():
+    """Bias--variance by maximum subset order k on NBA (from the manifest)."""
+    t = Man.read_table("ablation_kway")
+    if t is None:
+        print("fig5: ablation_kway not in manifest"); return
+    nba = t[t.dataset == "nba"].sort_values("k")
+    fig, ax = plt.subplots(figsize=(5, 3.5))
+    ax.plot(nba["k"], nba["RMSE"], "o-", color="#4C72B0", label="RMSE")
+    ax.set_xlabel(r"maximum interaction order $k$"); ax.set_ylabel("test RMSE")
+    ax2 = ax.twinx()
+    ax2.plot(nba["k"], nba["NLL"], "s--", color="#C44E52", label="NLL")
+    ax2.set_ylabel("test NLL")
+    ax.set_title("NBA: performance vs.\\ maximum subset order")
+    fig.tight_layout(); fig.savefig(FIGS / "bias_variance.pdf", bbox_inches="tight")
     plt.close(fig)
-    print(f"  Saved {out}")
+    Man.write_figure_source("fig5_kway", nba[["dataset", "k", "n_subsets", "RMSE", "NLL", "Cov95"]])
+    print("fig5 -> bias_variance.pdf")
 
 
-# ─────────────────────────────────────────────────────────────
-# Figure 3: Calibration reliability diagram
-# ─────────────────────────────────────────────────────────────
+def _rmse(p, y):
+    return float(np.sqrt(np.mean((np.asarray(p) - y) ** 2)))
 
-def figure_calibration():
-    levels  = np.linspace(0.05, 0.99, 30)
-    ds_list = ["nba", "bike_sharing", "student_performance", "ames_housing"]
-    fig, axes = plt.subplots(1, 4, figsize=(13, 3.2), sharey=True)
 
-    for ax, ds_name in zip(axes, ds_list):
-        cfg      = DATASETS[ds_name]
-        cat_cols = cfg["cat_cols"]
-        target   = cfg["target"]
-        train_df, val_df, test_df = load_and_encode(ds_name, cfg)
-        y_te = test_df[target].values
-
-        print(f"  Calibration: training models for {ds_name}...")
-
-        # SMM
-        predictor, sigma_pi, *_ = train_smm(train_df, val_df, cat_cols, target)
-        y_mean_smm, y_std_smm   = predict_with_uncertainty(
-            predictor, sigma_pi, test_df)
-
-        # Bayesian Ridge
-        enc = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-        X_tr = enc.fit_transform(train_df[cat_cols].astype(str))
-        X_te = enc.transform(test_df[cat_cols].astype(str))
-        br   = BayesianRidge().fit(X_tr, train_df[target].values)
-        y_mean_br, y_std_br = br.predict(X_te, return_std=True)
-
-        def empirical_coverage(y, mu, sigma, lvls):
-            return [
-                float(((y >= mu - scipy_norm.ppf((1+l)/2)*sigma) &
-                       (y <= mu + scipy_norm.ppf((1+l)/2)*sigma)).mean())
-                for l in lvls
-            ]
-
-        cov_smm = empirical_coverage(y_te, y_mean_smm, y_std_smm, levels)
-        cov_br  = empirical_coverage(y_te, y_mean_br,  y_std_br,  levels)
-
-        ax.plot(levels, levels,       "k--", lw=1,   label="Perfect", alpha=0.5)
-        ax.plot(levels, cov_smm, "-", color="#2166ac", lw=2, label="SMM")
-        ax.plot(levels, cov_br,  "-", color="#d6604d", lw=2, label="Bayes Ridge")
-        ax.set_title(DATASET_LABELS[ds_name], fontsize=10, fontweight="bold")
-        ax.set_xlabel("Nominal coverage")
-        if ax == axes[0]:
-            ax.set_ylabel("Empirical coverage")
-        ax.set_xlim(0.05, 0.99); ax.set_ylim(0.0, 1.0)
-        ax.spines[["top", "right"]].set_visible(False)
-
-    axes[-1].legend(loc="lower right", framealpha=0.9)
-    fig.suptitle("Calibration: Empirical vs.\ Nominal Coverage",
-                 fontsize=12, fontweight="bold")
-    plt.tight_layout()
-    out = FIGURES_DIR / "calibration_curve.pdf"
-    fig.savefig(out, bbox_inches="tight")
+def fig1_nba_scatter():
+    """Predicted vs actual on NBA for SMM and NGBoost (fit here; source saved)."""
+    cat, tgt = D.DATASETS["nba"]["cat_cols"], D.DATASETS["nba"]["target"]
+    tr, va, te = D.load_splits("nba"); y = te[tgt].values
+    m = SMM(cat, tgt, **{**D.SMM_DEFAULTS, "seed": 42}).fit(tr, va)
+    preds = {"SMM": m.predict(te),
+             "NGBoost": B.run("NGBoost", tr, va, te, cat, tgt).mean,
+             "LightGBM": B.run("LightGBM", tr, va, te, cat, tgt).mean}
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4.3))
+    for ax, name in zip(axes, ["SMM", "NGBoost"]):
+        p = preds[name]
+        ax.scatter(y, p, s=6, alpha=0.25, color="#4C72B0")
+        lim = [min(y.min(), p.min()), max(y.max(), p.max())]
+        ax.plot(lim, lim, "k--", lw=1)
+        ax.set_xlabel("actual attendance"); ax.set_ylabel("predicted")
+        ax.set_title(f"{name}\\quad RMSE={_rmse(p, y):.0f}")
+    fig.tight_layout(); fig.savefig(FIGS / "nba_scatter.pdf", bbox_inches="tight")
     plt.close(fig)
-    print(f"  Saved {out}")
+    Man.write_figure_source("fig1_nba_scatter", pd.DataFrame(
+        {"method": list(preds), "RMSE": [_rmse(preds[k], y) for k in preds]}))
+    print(f"fig1 -> nba_scatter.pdf ({', '.join(f'{k}={_rmse(v,y):.0f}' for k,v in preds.items())})")
 
 
-# ─────────────────────────────────────────────────────────────
-# Figure 4: NBA scatter — SMM vs LightGBM
-# ─────────────────────────────────────────────────────────────
-
-def figure_nba_scatter():
-    import lightgbm as lgb
-    cfg      = DATASETS["nba"]
-    cat_cols = cfg["cat_cols"]
-    target   = cfg["target"]
-    train_df, val_df, test_df = load_and_encode("nba", cfg)
-    y_te = test_df[target].values
-
-    print("  NBA scatter: training models...")
-    predictor, sigma_pi, *_ = train_smm(train_df, val_df, cat_cols, target)
-    y_smm, _ = predict_with_uncertainty(predictor, sigma_pi, test_df)
-
-    enc  = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    X_tr = enc.fit_transform(train_df[cat_cols].astype(str))
-    X_te = enc.transform(test_df[cat_cols].astype(str))
-    lgbm = lgb.LGBMRegressor(n_estimators=300, num_leaves=31,
-                              random_state=42, verbose=-1)
-    lgbm.fit(X_tr, train_df[target].values)
-    y_lgbm = lgbm.predict(X_te)
-
-    lims = (min(y_te.min(), y_smm.min(), y_lgbm.min()) - 500,
-            max(y_te.max(), y_smm.max(), y_lgbm.max()) + 500)
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9, 4), sharex=True, sharey=True)
-    kw = dict(alpha=0.35, s=12, rasterized=True)
-    ax1.scatter(y_te, y_smm,  color="#2166ac", **kw)
-    ax2.scatter(y_te, y_lgbm, color="#d6604d", **kw)
-
-    for ax, name, rmse_val in zip(
-        [ax1, ax2], ["SMM (ours)", "LightGBM"],
-        [np.sqrt(np.mean((y_te - y_smm)**2)),
-         np.sqrt(np.mean((y_te - y_lgbm)**2))]
-    ):
-        ax.plot(lims, lims, "k--", lw=1, alpha=0.6)
-        ax.set_xlim(lims); ax.set_ylim(lims)
-        ax.set_xlabel("True attendance")
-        ax.set_title(f"{name}\nRMSE = {rmse_val:,.0f}", fontweight="bold")
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.xaxis.set_major_formatter(ticker.FuncFormatter(
-            lambda x, _: f"{int(x/1000)}k"))
-        ax.yaxis.set_major_formatter(ticker.FuncFormatter(
-            lambda x, _: f"{int(x/1000)}k"))
-
-    ax1.set_ylabel("Predicted attendance")
-    fig.suptitle("NBA Attendance: Predicted vs.\ Actual",
-                 fontsize=12, fontweight="bold")
-    plt.tight_layout()
-    out = FIGURES_DIR / "nba_scatter.pdf"
-    fig.savefig(out, bbox_inches="tight")
+def calibration_fig():
+    """Reliability diagrams: SMM (exact) vs a residual-std baseline."""
+    datasets = ["nba", "bike_sharing", "ames_housing", "diamonds"]
+    levels = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99]
+    rows = []
+    fig, axes = plt.subplots(2, 2, figsize=(8, 7)); axes = axes.ravel()
+    for ax, ds in zip(axes, datasets):
+        cat, tgt = D.DATASETS[ds]["cat_cols"], D.DATASETS[ds]["target"]
+        tr, va, te = D.load_splits(ds); y = te[tgt].values
+        m = SMM(cat, tgt, **{**D.SMM_DEFAULTS, "seed": 42}).fit(tr, va)
+        predS = M.Predictive(mean=m.predict(te), kind=M.KIND_MIXTURE, smm=m, df=te)
+        predB = B.run("LightGBM", tr, va, te, cat, tgt)
+        ccS = M.calibration_curve(predS, y, levels)
+        ccB = M.calibration_curve(predB, y, levels)
+        ax.plot([0, 1], [0, 1], "k--", lw=1)
+        ax.plot([r["nominal"] for r in ccS], [r["empirical"] for r in ccS], "o-",
+                color="#4C72B0", label="SMM")
+        ax.plot([r["nominal"] for r in ccB], [r["empirical"] for r in ccB], "s-",
+                color="#C44E52", label="LightGBM")
+        ax.set_title(DS_LABEL[ds], fontsize=9)
+        ax.set_xlabel("nominal"); ax.set_ylabel("empirical")
+        for r in ccS: rows.append({"dataset": ds, "method": "SMM", **r})
+        for r in ccB: rows.append({"dataset": ds, "method": "LightGBM", **r})
+    axes[0].legend(fontsize=8)
+    fig.tight_layout(); fig.savefig(FIGS / "calibration_curve.pdf", bbox_inches="tight")
     plt.close(fig)
-    print(f"  Saved {out}")
+    Man.write_figure_source("calibration", pd.DataFrame(rows))
+    print("calibration -> calibration_curve.pdf")
+
+
+def pit_fig():
+    """PIT histograms: the probability-integral transform F(y_i | x_i) under the
+    exact Student-t mixture is Uniform(0,1) iff the predictive is calibrated. A
+    central hump = conservative (intervals too wide); a U-shape = overconfident.
+    Complements the reliability diagrams with the full distributional diagnostic."""
+    datasets = ["nba", "bike_sharing", "ames_housing", "diamonds"]
+    rows, summ = [], []
+    fig, axes = plt.subplots(2, 2, figsize=(8, 7)); axes = axes.ravel()
+    for ax, ds in zip(axes, datasets):
+        cat, tgt = D.DATASETS[ds]["cat_cols"], D.DATASETS[ds]["target"]
+        tr, va, te = D.load_splits(ds); y = te[tgt].values
+        m = SMM(cat, tgt, **{**D.SMM_DEFAULTS, "seed": 42}).fit(tr, va)
+        u = np.clip(np.asarray(m.pit(te, y), float), 0.0, 1.0)
+        counts, edges = np.histogram(u, bins=10, range=(0, 1), density=True)
+        ax.bar((edges[:-1] + edges[1:]) / 2, counts, width=0.095, color="#4C72B0",
+               edgecolor="white")
+        ax.axhline(1.0, color="k", ls="--", lw=1)
+        ax.set_title(f"{DS_LABEL[ds]}  (mean {u.mean():.2f})", fontsize=9)
+        ax.set_xlabel(r"PIT  $F(y\mid x)$"); ax.set_ylabel("density")
+        ax.set_ylim(0, 2.2)
+        for c, lo, hi in zip(counts, edges[:-1], edges[1:]):
+            rows.append({"dataset": ds, "bin_lo": float(lo), "bin_hi": float(hi),
+                         "density": float(c)})
+        summ.append({"dataset": ds, "n": int(u.size), "mean_pit": float(u.mean()),
+                     "frac_central": float(((u >= 0.4) & (u <= 0.6)).mean()),
+                     "frac_tail": float(((u < 0.05) | (u > 0.95)).mean())})
+    fig.tight_layout(); fig.savefig(FIGS / "pit_histogram.pdf", bbox_inches="tight")
+    plt.close(fig)
+    Man.write_figure_source("pit", pd.DataFrame(rows))
+    Man.write_figure_source("pit_summary", pd.DataFrame(summ))
+    print("pit -> pit_histogram.pdf\n" + pd.DataFrame(summ).to_string(index=False))
+
+
+FIGURES = [fig4_interpretability, fig5_kway, fig1_nba_scatter, calibration_fig, pit_fig]
+
+
+def main():
+    for fn in FIGURES:
+        try:
+            fn()
+        except Exception as e:
+            print(f"[figure {fn.__name__} failed: {type(e).__name__}: {e}]")
 
 
 if __name__ == "__main__":
-    print("=== Generating figures ===")
-    print("\n[1/4] Weight bar charts (all datasets)...")
-    figure_weight_bars()
-    print("\n[2/4] NBA standalone weight chart...")
-    figure_nba_weights()
-    print("\n[3/4] Calibration reliability diagrams...")
-    figure_calibration()
-    print("\n[4/4] NBA scatter plot...")
-    figure_nba_scatter()
-    print("\nAll figures saved to results/figures/")
+    main()

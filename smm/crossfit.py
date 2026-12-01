@@ -49,7 +49,8 @@ def crossfit_components(
         y                     : [N] tensor of targets
         subsets               : list of subset tuples (weight-vector order)
         full_maker            : maker refit on all rows (for prediction)
-        fallback              : (loc0, scale2_0, df0) prior-predictive params
+        fallback              : ([N], [N], [N]) per-row out-of-fold prior-predictive
+                                (loc0, scale2_0, df0), from each row's training fold
         n, e_sigma2, var_mu   : [N, |S|] out-of-fold cell support / variance terms
         orders                : [|S|] interaction order per subset
         global_var            : global target variance
@@ -58,8 +59,11 @@ def crossfit_components(
 
     `maker_class` (default `SubsetMaker`) plus `maker_kwargs` let a sibling maker
     such as `HierarchicalSubsetMaker` be swapped in without changing this pipeline.
-    The empirical-Bayes prior is estimated once on the full data and shared across
-    folds, so the per-cell statistics remain honestly out-of-fold.
+    Every outcome-derived quantity used to score a held-out row -- cell statistics,
+    hierarchical parents, the empirical-Bayes prior (global mean / variance) and the
+    all-unseen fallback -- is estimated from that row's training folds only, so a
+    row's own outcome never enters its out-of-fold components. The final predictor
+    (`full_maker`) is refit on all training rows.
     """
     df = df.reset_index(drop=True)
     n = len(df)
@@ -79,17 +83,23 @@ def crossfit_components(
     var_mu = torch.zeros(n, S)
     ncell = torch.zeros(n, S)
     disagree = torch.zeros(n, S)
+    fb_loc = torch.zeros(n)
+    fb_s2 = torch.zeros(n)
+    fb_df = torch.zeros(n)
 
     all_idx = np.arange(n)
     for fold in make_folds(n, K, seed):
         train_idx = np.setdiff1d(all_idx, fold)
+        # Fold-local empirical-Bayes prior (no `prior=`): the held-out rows' outcomes
+        # must not enter the global mean / variance that centers and scales their cells.
         maker = maker_class(
             df.iloc[train_idx], subset_features, target,
-            mode=mode, prior=full.prior, max_order=max_order, subset_filter=subset_filter, **mk,
+            mode=mode, kappa0=kappa0, a0=a0, max_order=max_order, subset_filter=subset_filter, **mk,
         )
         x_held = torch.tensor(df.iloc[fold][subset_features].to_numpy())
         comp = maker.batch_components(x_held)
         fidx = torch.as_tensor(fold, dtype=torch.long)
+        fb_loc[fidx], fb_s2[fidx], fb_df[fidx] = fallback_tuple(maker)
         loc[fidx] = comp["loc"]
         scale2[fidx] = comp["scale2"]
         dfree[fidx] = comp["df"]
@@ -105,7 +115,7 @@ def crossfit_components(
     return {
         "loc": loc, "scale2": scale2, "df": dfree, "mask": mask, "y": y,
         "subsets": full.subsets, "full_maker": full,
-        "fallback": fallback_tuple(full),
+        "fallback": (fb_loc, fb_s2, fb_df),
         "n": ncell, "e_sigma2": e_sigma2, "var_mu": var_mu, "disagreement": disagree,
         "orders": orders, "global_var": float(getattr(full, "fallback_var", 1.0)),
     }

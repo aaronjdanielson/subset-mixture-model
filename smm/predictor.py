@@ -64,6 +64,19 @@ class SubsetMixturePredictor:
         return (mean, c) if return_debug else mean
 
     def _variance(self, c, sigma_pi=None):
+        """Variance of the fitted mixture, total = A + B + C:
+            A = sum_s w_s E[sigma^2]          within-cell noise
+            B = sum_s w_s Var(mu)             cell-estimation
+            C = sum_s w_s (m_s - m)^2         between-component disagreement
+        A + B = sum_s w_s v_s is the mixed component variance, so total is exactly the
+        variance of the mixture that NLL, CDF, intervals and CRPS use.
+
+        D (only with `sigma_pi`) is the delta-method variance of the fitted MEAN under
+        Laplace uncertainty in the weights -- a sensitivity of m, reported separately.
+        It is NOT part of the predictive variance: integrating over the weights with
+        the component distributions fixed gives the mixture at the mean weights, whose
+        disagreement term C already contains Var_w(m); adding D would count it twice.
+        """
         mean = (c["tilde"] * c["loc"]).sum(axis=1)
         A = (c["tilde"] * c["e_sigma2"]).sum(axis=1)                    # within-cell noise
         B = (c["tilde"] * c["var_mu"]).sum(axis=1)                      # cell-estimation
@@ -75,7 +88,7 @@ class SubsetMixturePredictor:
             Zsum = np.where(Zsum > 0, Zsum, 1.0)
             g = c["mask"] * (c["loc"] - mean[:, None]) / Zsum          # d yhat / d pi_s
             D = np.clip(np.einsum("bs,st,bt->b", g, Sig, g), 0.0, None)
-        return dict(mean=mean, A=A, B=B, C=C, D=D, total=A + B + C + D)
+        return dict(mean=mean, A=A, B=B, C=C, D=D, total=A + B + C)
 
     def predictive_variance(self, df, sigma_pi=None, return_components: bool = False):
         v = self._variance(self._components(df), sigma_pi)
@@ -137,9 +150,9 @@ class SubsetMixturePredictor:
         lo = self._quantile(c, lo_q, a.copy(), b.copy())
         hi = self._quantile(c, hi_q, a.copy(), b.copy())
         if include_weight_uncertainty and sigma_pi is not None:
-            base = self._variance(c)["total"]                 # A+B+C (exact-mixture var)
-            factor = np.sqrt(np.maximum(v["total"], base) / np.maximum(base, 1e-12))
-            lo = mean - (mean - lo) * factor                  # inflate to include term D
+            base = np.maximum(v["total"], 1e-12)              # A+B+C (exact-mixture var)
+            factor = np.sqrt((base + v["D"]) / base)
+            lo = mean - (mean - lo) * factor                  # conservative widening by D
             hi = mean + (hi - mean) * factor
         return lo, hi
 
@@ -148,9 +161,11 @@ class SubsetMixturePredictor:
         """
         Exact central `level` interval via bisection on the mixture CDF.
 
-        By default the interval is conditional on the MAP weights (four-part terms
-        A, B, C). Set include_weight_uncertainty=True (with `sigma_pi`) to inflate
-        it for mixture-weight uncertainty (term D) via a variance-matched scaling.
+        By default the interval is the exact interval of the fitted mixture (variance
+        A + B + C). include_weight_uncertainty=True (with `sigma_pi`) widens it by the
+        fitted-mean sensitivity D via variance-matched scaling. That is a conservative
+        sensitivity band, not the interval of a predictive distribution (see
+        `_variance`: integrating over the weights does not add D).
         """
         c = self._components(df)
         return self._interval_from_c(c, level, span, sigma_pi, include_weight_uncertainty)
@@ -187,6 +202,16 @@ class SubsetMixturePredictor:
         tilde, loc = c["tilde"][0], c["loc"][0]
         row_vals = row_df.iloc[0]
         mu0 = float(self.subset_maker.prior.m0) if baseline is None else float(baseline)
+        if c["none_valid"][0]:
+            # No training cell matches this input: the forecast is the global
+            # prior predictive, reported as one order-0 "subset" with weight 1.
+            fb = float(self.subset_maker._fallback["loc"][0])
+            out = pd.DataFrame([dict(subset=(), order=0, cell=(), cell_mean=fb, lift=fb - mu0,
+                                     masked_weight=1.0,
+                                     contribution=(fb - mu0) if centered else fb)])
+            out.attrs["baseline"] = mu0
+            out.attrs["predicted_mean"] = fb
+            return out
         rows = []
         for i, s in enumerate(self.subsets):
             if not c["mask"][0, i]:
