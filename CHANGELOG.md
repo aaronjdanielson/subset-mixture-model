@@ -40,22 +40,63 @@ work as before.
 - **`interval(include_weight_uncertainty=True)`** now widens the exact mixture
   interval by the factor `sqrt((A + B + C + D) / (A + B + C))`. It is a
   conservative sensitivity band, not the interval of a predictive distribution.
+- **Laplace weight uncertainty.** The approximation took the curvature of the MAP
+  objective in the logits (Dirichlet exponents alpha - 1) and a pseudo-inverse that
+  dropped flat directions. With a flat likelihood (two identical predictors) it gave a
+  variance of 1.25 for a weight in [0, 1] at `alpha0=0.1`, and 0 at `alpha0=0`
+  (exact: 0.078 and 0.083). It is now the Laplace approximation in the softmax basis
+  (MacKay 1998), whose change of variables gives exponents alpha; its Hessian is
+  inverted on the directions that change the weights, keeping flat directions at the
+  prior's spread. `weight_intervals` and `order_mass_intervals` are quantiles of
+  weight draws (`SMM.weight_draws`, `laplace.sample_weights`), so they stay in [0, 1].
+  On the example above the draw variance is 0.065 and 0.069. This affects
+  `laplace=True` output only (weight intervals, the sensitivity D, and
+  `include_weight_uncertainty`), not fitted weights or predictive distributions.
+- **Kernel-cell scores depended on other rows' outcomes.** `KernelSMM.score` and
+  `KernelHSMM.score` built their evaluation grid from the range of the outcomes being
+  scored, so one row's interval and CRPS moved when another row's outcome changed. The
+  grid is now fixed by the training data (`scoring.outcome_free_grid`), and the CRPS
+  of an outcome beyond the grid adds the stretch from the grid's end
+  (`scoring.crps_on_grid`). Splits whose outcomes all lie in the training range are
+  unchanged; on splits with one or two outside it, the mean CRPS changes by about
+  0.03% and coverage, interval score and log scores do not change.
+- **Distinct numeric categories collapsed.** `CategoryEncoder` truncated numeric
+  columns to integers, so levels 0.1 and 0.9 shared a cell. Only integer-valued
+  numeric columns are now passed through as codes; others are coded as labels, and a
+  non-integer value unseen in training matches no cell.
+- **`HRSMM` ignored top-level `kappa0` and `a0`.** The hierarchical cells read
+  `HierarchicalCellConfig`, so `HRSMM(..., kappa0=5)` had no effect. A top-level value
+  now sets the config when `hierarchy` is not given, and conflicting values raise.
+- **Rows with no positively weighted cell** (for example the single-subset benchmark
+  of `compare_smm_variants` at a level that subset never saw) gave a NaN likelihood
+  and a zero-width interval; they now use the prior predictive, like rows with no
+  observed cell.
 - **`explain()` for an input with no observed cell** returns the prior-predictive
   forecast as a single order-0 row instead of failing.
 - `KernelSMM.score` no longer imports from the repository's `experiments/` folder
   (it failed when the package was installed from the wheel).
+
+### Known limitations
+- Some fitted quantities still use outcome information from the whole training set
+  rather than out of fold: the kernel cells' rule-of-thumb bandwidth scale
+  (`1.06 sd(y) n^(-1/5)`, one scalar), the optional reliability gate, and the
+  experimental universe-discovery module.
+- Kernel-cell bandwidth selection evaluates validation CRPS on a grid that spans the
+  validation outcomes.
 
 ### Added
 - **`SubsetMixtureRegressor`**, a scikit-learn-style regressor over the package's
   estimators (`cells="student"|"kernel"`, `pooling="parents"|"global"`,
   `engine="auto"|"lattice"|"pattern"`). `fit(X, y)` takes arrays or DataFrames of
   categorical values and holds out a validation share; `predict(X, return_std=)`,
-  `predict_interval`, `predict_quantiles`, `predict_cdf`, `predict_logpdf`, `score`
+  `predict_interval`, `predict_quantiles`, `predict_cdf`, `predict_logpdf`,
+  `sample` (exact draws from the predictive distribution at the fitted weights), `score`
   (mean log predictive density), `crps`, `explain` and `subset_weights_`. It
   implements `get_params`/`set_params` and scikit-learn's tags without depending on
   scikit-learn, works with `clone`, `Pipeline`, `GridSearchCV` and `cross_val_score`,
   and passes scikit-learn's estimator checks. `predictive_scorer(metric)` gives
-  scorers for CRPS, log score, RMSE, MAE and the interval score.
+  scorers for CRPS, log score, RMSE, MAE and the interval score; they also work on a
+  `Pipeline` that ends in the regressor.
 - `predict` methods on `KernelSMM`, `StudentHSMM` and `KernelHSMM`;
   `KernelHSMM.observation_weights` and `root_params`;
   `provenance.contribution_table`.

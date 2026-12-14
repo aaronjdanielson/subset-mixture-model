@@ -53,7 +53,7 @@ from scipy.stats import norm, t as student_t
 from . import cells as C
 from .crossfit import make_folds
 from .model import SubsetWeightsModel, order_aware_alpha
-from .scoring import interval_prob_std, log_score_terms
+from .scoring import crps_on_grid, interval_prob_std, log_score_terms, outcome_free_grid
 
 __all__ = ["StudentHSMM", "KernelHSMM", "Lattice", "Pairs", "superset_sum", "subset_sum"]
 
@@ -558,8 +558,7 @@ class KernelHSMM:
         t0 = time.perf_counter()
         Xq = self._codes(df); y = df[self.target].to_numpy(float)
         h, g, ytr, pairs = self.h_, self.gamma_, self.ytr_, self.pairs_
-        span = max(6 * h, 3 * ytr.std())
-        grid = np.linspace(min(ytr.min(), y.min()) - span, max(ytr.max(), y.max()) + span, T)
+        grid = outcome_free_grid(ytr, h, T)          # never depends on the scored outcomes
         Phi = self._Phi(grid, h)
         pm = self._pi_mask(self.pi_)
         out = {k: [] for k in ("mean", "logf", "crps", "lo", "hi", "pb", "dmix", "root")}
@@ -601,7 +600,7 @@ class KernelHSMM:
             out["dmix"].append(np.where(any_obs, np.nansum(w * np.nan_to_num(
                 rec["dens"][:, self.cols_]), 1), rec["dens"][:, 0]))
             out["mean"].append(mu); out["logf"].append(np.log(np.maximum(f, 1e-300)))
-            out["crps"].append(_trapz((Fb - (grid[None, :] >= yb[:, None])) ** 2, grid))
+            out["crps"].append(crps_on_grid(Fb, grid, yb))
             Fs = Fb + 1e-12 * np.arange(T)[None, :]
             out["lo"].append([np.interp(0.025, fr, grid) for fr in Fs])
             out["hi"].append([np.interp(0.975, fr, grid) for fr in Fs])
@@ -812,7 +811,7 @@ class StudentHSMM:
         piw = pi[None, :] * c["mask"]
         vm = piw.sum(axis=1)
         tilde = piw / np.where(vm > 0, vm, 1.0)[:, None]
-        none = ~c["mask"].any(axis=1)
+        none = ~(vm > 0)                       # no observed cell with positive weight
         if none.any():
             for k in ("loc", "scale2", "df", "e_sigma2", "var_mu"):
                 c[k][none, :] = c["fb"][k][none, None].astype(np.float32)

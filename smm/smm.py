@@ -26,7 +26,8 @@ from .model import (
     SubsetWeightsModel, order_aware_alpha, subset_mixture_neg_log_posterior,
 )
 from .predictor import SubsetMixturePredictor
-from .laplace import compute_posterior_covariance, predict_with_uncertainty
+from .laplace import (compute_logit_covariance, compute_posterior_covariance,
+                      predict_with_uncertainty, sample_weights)
 from .encoding import CategoryEncoder
 from . import cells as _cells
 from . import diagnostics as _diag
@@ -116,10 +117,23 @@ class SMM:
         self.model_ = model
         self.weight_vector_ = torch.softmax(model.eta.detach(), dim=0)
         self.predictor_ = SubsetMixturePredictor(cf["full_maker"], self.weight_vector_)
-        self.sigma_pi_ = (compute_posterior_covariance(model.eta, cf, self.alpha_)
+        # Laplace approximation in the softmax basis (smm.laplace): Cov(eta), and the
+        # delta-method covariance of pi used for the fitted-mean sensitivity D.
+        self.sigma_eta_ = (compute_logit_covariance(model.eta, cf, self.alpha_)
+                           if self.laplace else None)
+        self.sigma_pi_ = (compute_posterior_covariance(model.eta, cf, self.alpha_,
+                                                       cov_eta=self.sigma_eta_)
                           if self.laplace else None)
         self._cf = cf
         return self
+
+    def weight_draws(self, n_draws=2000, seed=None):
+        """Draws of the mixture weights [n_draws, |S|] from the Laplace approximation
+        (requires laplace=True)."""
+        if getattr(self, "sigma_eta_", None) is None:
+            raise ValueError("weight draws need the Laplace approximation (laplace=True).")
+        return sample_weights(self.model_.eta, self.sigma_eta_, n_draws,
+                              self.seed if seed is None else seed)
 
     @staticmethod
     def _val_nll(model, val_comp):
@@ -217,29 +231,36 @@ class SMM:
                              "n_eff": n_eff, "fallback_used": c["none_valid"],
                              "epistemic_share": epi})
 
-    def weight_intervals(self, level=0.95):
-        from scipy.stats import norm
-        z = norm.ppf(0.5 + level / 2)
+    def _draw_quantiles(self, values, level, n_draws):
+        """(lo, hi) of `values(draws)` over Laplace weight draws; the point values when
+        the model was fitted without the Laplace approximation."""
         pi = self.weight_vector_.numpy()
-        sd = (np.sqrt(np.clip(np.diag(self.sigma_pi_.numpy()), 0, None))
-              if self.sigma_pi_ is not None else np.zeros_like(pi))
+        if getattr(self, "sigma_eta_", None) is None:
+            v = values(pi[None, :])[0]
+            return v, v
+        v = values(self.weight_draws(n_draws))
+        return (np.quantile(v, (1 - level) / 2, axis=0),
+                np.quantile(v, (1 + level) / 2, axis=0))
+
+    def weight_intervals(self, level=0.95, n_draws=2000):
+        """Laplace posterior intervals of each subset weight (quantiles of weight draws,
+        so they stay in [0, 1])."""
+        pi = self.weight_vector_.numpy()
+        lo, hi = self._draw_quantiles(lambda W: W, level, n_draws)
         out = pd.DataFrame({"subset": self.subsets_, "order": [len(s) for s in self.subsets_],
-                            "weight": pi, "lo": np.clip(pi - z * sd, 0, 1),
-                            "hi": np.clip(pi + z * sd, 0, 1)})
+                            "weight": pi, "lo": lo, "hi": hi})
         return out.sort_values("weight", ascending=False).reset_index(drop=True)
 
-    def order_mass_intervals(self, level=0.95):
-        from scipy.stats import norm
-        z = norm.ppf(0.5 + level / 2)
+    def order_mass_intervals(self, level=0.95, n_draws=2000):
+        """Laplace posterior intervals of the weight mass M_k of each interaction order."""
         pi = self.weight_vector_.numpy()
         orders = np.array([len(s) for s in self.subsets_])
-        Sig = self.sigma_pi_.numpy() if self.sigma_pi_ is not None else np.zeros((len(pi), len(pi)))
-        rows = []
-        for k in sorted(set(orders.tolist())):
-            e = (orders == k).astype(float)
-            M, sd = float(e @ pi), float(np.sqrt(max(e @ Sig @ e, 0.0)))
-            rows.append({"order": int(k), "M_k": M, "lo": max(M - z * sd, 0), "hi": min(M + z * sd, 1)})
-        return pd.DataFrame(rows)
+        ks = sorted(set(orders.tolist()))
+        E = np.stack([(orders == k).astype(float) for k in ks], axis=1)    # [|S|, K]
+        lo, hi = self._draw_quantiles(lambda W: W @ E, level, n_draws)
+        M = pi @ E
+        return pd.DataFrame([{"order": int(k), "M_k": float(M[j]), "lo": float(lo[j]),
+                              "hi": float(hi[j])} for j, k in enumerate(ks)])
 
 
 # ---------------------------------------------------------------------- #

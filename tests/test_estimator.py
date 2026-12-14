@@ -104,6 +104,23 @@ def test_distribution_methods_agree(data, cells):
     assert len(w) == 7 and w.sum() == pytest.approx(1.0, abs=1e-5)
 
 
+@pytest.mark.parametrize("cells", ["student", "kernel"])
+def test_sample_draws_from_the_predictive_distribution(data, cells):
+    X, y, _, _, Xt, _ = data
+    m = SubsetMixtureRegressor(cells=cells, bandwidths=(0.5,), **FAST).fit(X, y)
+    rows = Xt.head(4).copy()
+    rows.loc[rows.index[3], "x1"] = "never seen"                 # unseen level
+    D = m.sample(rows, 20000, random_state=0)
+    assert D.shape == (4, 20000) and np.isfinite(D).all()
+    assert np.array_equal(D, m.sample(rows, 20000, random_state=0))
+    q = m.predict_quantiles(rows, (0.1, 0.5, 0.9))
+    for j, p in enumerate((0.1, 0.5, 0.9)):                       # SE of a share: 0.002
+        assert np.allclose((D <= q[:, [j]]).mean(1), p, atol=0.012)
+    assert np.allclose(D.mean(1), m.predict(rows), atol=0.06)
+    with pytest.raises(ValueError, match="n_draws"):
+        m.sample(rows, 0)
+
+
 def test_scikit_learn_interop(data):
     sklearn = pytest.importorskip("sklearn")
     from sklearn.base import clone

@@ -431,6 +431,20 @@ class SubsetMixtureRegressor:
             raise ValueError(f"level must lie strictly between 0 and 1; got {level!r}.")
         return self.predict_quantiles(X, ((1 - level) / 2, (1 + level) / 2))
 
+    def sample(self, X, n_draws=1, random_state=None):
+        """Draws from the predictive distribution of each row, shape (n_rows, n_draws).
+
+        Exact draws from the fitted mixture: a cell is chosen with its mixture weight,
+        then an outcome from that cell's Student-t (or, for kernel cells, a training
+        response plus kernel noise, or the Student-t root). They are draws at the
+        fitted weights, so they carry outcome noise and cell-estimation uncertainty
+        but not uncertainty in the weights themselves.
+        """
+        if not (isinstance(n_draws, numbers.Integral) and n_draws >= 1):
+            raise ValueError(f"n_draws must be a positive integer; got {n_draws!r}.")
+        rng = np.random.default_rng(random_state)
+        return np.concatenate([mix.sample(int(n_draws), rng) for _, mix in self._mixtures(X)])
+
     def predict_cdf(self, X, y):
         """Predictive distribution function F(y_i | x_i), one value per row."""
         return self._per_row(X, y, "cdf")
@@ -540,6 +554,13 @@ class _StudentMixture:
     def cdf(self, t):
         return (self.w * C.student_t_cdf_np(t[:, None], self.loc, self.scale2, self.df)).sum(1)
 
+    def sample(self, k, rng):
+        idx = _choose(self.w, k, rng)
+        loc, s2, df = (np.take_along_axis(a, idx, axis=1) for a in (self.loc, self.scale2, self.df))
+        z = np.where(df >= C.GAUSSIAN_DF, rng.standard_normal(df.shape),
+                     rng.standard_t(np.minimum(df, C.GAUSSIAN_DF)))
+        return loc + np.sqrt(s2) * z
+
 
 class _KernelMixture:
     def __init__(self, A, r, ytr, h, root):
@@ -566,6 +587,29 @@ class _KernelMixture:
     def cdf(self, t):
         F = (self.A * norm.cdf((t[:, None] - self.ytr[None, :]) / self.h)).sum(1)
         return F + self._root(student_t.cdf, t)
+
+    def sample(self, k, rng):
+        B = self.A.shape[0]
+        out = self.ytr[_choose(self.A, k, rng)] + self.h * rng.standard_normal((B, k))
+        if self.root is not None:
+            loc, sc2, nu = self.root
+            share = self.r / np.maximum(self.r + self.A.sum(1), 1e-300)
+            use = rng.random((B, k)) < share[:, None]
+            out = np.where(use, loc + math.sqrt(sc2) * rng.standard_t(nu, (B, k)), out)
+        return out
+
+
+def _choose(W, k, rng):
+    """k indices per row, drawn with probabilities proportional to the row of W [B, S]:
+    one searchsorted over the row-offset cumulative sums."""
+    B, S = W.shape
+    tot = W.sum(1, keepdims=True)
+    cum = np.cumsum(W / np.where(tot > 0, tot, 1.0), axis=1)
+    off = np.arange(B)[:, None]
+    u = rng.random((B, k)) * cum[:, -1:]          # below each row's total: never past its
+    pos = np.searchsorted((cum + off).ravel(), (u + off).ravel(),  # last positive weight
+                          side="right").reshape(B, k)
+    return np.clip(pos - off * S, 0, S - 1)
 
 
 def _quantile(mix, q, iters=60):
@@ -732,6 +776,7 @@ class _PredictiveScorer:
 
     def __call__(self, estimator, X, y):
         y = _target(y, None)
+        estimator, X = _final_estimator(estimator, X)
         if self.metric == "log_score":
             v = float(np.mean(estimator.predict_logpdf(X, y)))
         elif self.metric == "crps":
@@ -748,6 +793,18 @@ class _PredictiveScorer:
 
     def __repr__(self):
         return f"predictive_scorer({self.metric!r})"
+
+
+def _final_estimator(estimator, X):
+    """For a Pipeline, X transformed by every step but the last, and the last step (whose
+    probabilistic methods a Pipeline does not expose); otherwise (estimator, X)."""
+    steps = getattr(estimator, "steps", None)
+    if steps is None:
+        return estimator, X
+    for _, step in steps[:-1]:
+        if step is not None and step != "passthrough":
+            X = step.transform(X)
+    return _final_estimator(steps[-1][1], X)
 
 
 def predictive_scorer(metric="crps", level=0.95):

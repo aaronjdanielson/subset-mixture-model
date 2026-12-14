@@ -48,7 +48,7 @@ import numpy as np
 import torch
 from scipy.stats import norm, t as student_t
 
-from .scoring import interval_prob_std, log_score_terms
+from .scoring import crps_on_grid, interval_prob_std, log_score_terms, outcome_free_grid
 
 SQRT2PI = math.sqrt(2.0 * math.pi)
 
@@ -396,9 +396,7 @@ class KernelSMM:
         rec = self._recursion(st, h, self.gamma_, y, st["H"][0])
         B = self._B(st, rec, self.pi_)
         P2 = 1 << self.D_
-        span = max(6 * h, 3 * self.ytr_.std())
-        grid = np.linspace(min(self.ytr_.min(), y.min()) - span,
-                           max(self.ytr_.max(), y.max()) + span, T)
+        grid = outcome_free_grid(self.ytr_, h, T)    # never depends on the scored outcomes
         Phi = norm.cdf((grid[None, :] - self.ytr_[:, None]) / h)
         mean, logf, crps, lo, hi, pbin = [], [], [], [], [], []
         if self.root == "student":
@@ -427,7 +425,7 @@ class KernelSMM:
                         lambda z: student_t.cdf(z, nu), lambda z: student_t.sf(z, nu))
                 pbin.append(pb)
             mean.append(mu); logf.append(np.log(np.maximum(f, 1e-300)))
-            crps.append(_trapz((F - (grid[None, :] >= y[a:b, None])) ** 2, grid))
+            crps.append(crps_on_grid(F, grid, y[a:b]))
             Fs = F + 1e-12 * np.arange(T)[None, :]
             lo.append([np.interp(0.025, fr, grid) for fr in Fs])
             hi.append([np.interp(0.975, fr, grid) for fr in Fs])

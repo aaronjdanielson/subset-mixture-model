@@ -41,7 +41,18 @@ from .gating import (
 class HRSMM(SMM):
     def __init__(self, features, target, hierarchy=None, gate=None, **smm_kwargs):
         super().__init__(features, target, **smm_kwargs)
-        self.hierarchy = hierarchy if hierarchy is not None else HierarchicalCellConfig()
+        # kappa0 / a0 are set either at the top level or in `hierarchy`; the hierarchical
+        # cells read the config, so a top-level value is carried into it, and two
+        # different values are an error rather than one being silently ignored.
+        top = {k: smm_kwargs[k] for k in ("kappa0", "a0") if k in smm_kwargs}
+        if hierarchy is None:
+            hierarchy = HierarchicalCellConfig(**{k: float(v) for k, v in top.items()})
+        else:
+            for k, v in top.items():
+                if float(v) != float(getattr(hierarchy, k)):
+                    raise ValueError(f"{k}={v} conflicts with hierarchy.{k}="
+                                     f"{getattr(hierarchy, k)}; set it in one place.")
+        self.hierarchy = hierarchy
         self.gate = gate if gate is not None else ReliabilityGateConfig(enabled=False)
 
     def _train_components(self, df):

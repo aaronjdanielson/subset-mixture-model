@@ -100,6 +100,7 @@ mean, std = model.predict(X[1700:], return_std=True)
 lo, hi = model.predict_interval(X[1700:], level=0.9).T
 q = model.predict_quantiles(X[1700:], (0.1, 0.5, 0.9))       # shape (n, 3)
 F = model.predict_cdf(X[1700:], y[1700:])                    # PIT values
+draws = model.sample(X[1700:], n_draws=1000, random_state=0) # shape (n, 1000)
 model.score(X[1700:], y[1700:])            # mean log predictive density (higher is better)
 model.crps(X[1700:], y[1700:])             # mean CRPS (lower is better)
 model.explain(X[1700:].iloc[[0]])          # training rows behind one forecast
@@ -206,7 +207,7 @@ Bases: `uniform`, `order_decay`, `prefer_orders`. Soft modifiers: `boost_subset`
 | `.explain(row, centered=True, by_order=)` | per-subset (or per-order) local contributions as *lift vs. baseline* |
 | `.cell_table(subset, sort_by=)` | the learned NIG cells: `n`, posterior mean, predictive sd, shrinkage |
 | `.reliability_report(df)` | per-row valid-subset mass, effective cell support `n_eff`, fallback flag |
-| `.weight_intervals() / .order_mass_intervals()` | Laplace posterior intervals on weights / order mass `M_k` |
+| `.weight_intervals() / .order_mass_intervals()` | Laplace posterior intervals on weights / order mass `M_k` (quantiles of weight draws, `.weight_draws()`) |
 | `.calibration_stats(df, y) / .pit(df, y)` | exact-mixture coverage and PIT values |
 | `.interval(df, include_weight_uncertainty=True)` | intervals inflated for mixture-weight uncertainty |
 | `compare_smm_variants(train, test, features, target)` | one-call table over plug-in / NIG / cross-fit / uniform / best-subset |

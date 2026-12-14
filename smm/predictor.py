@@ -45,7 +45,9 @@ class SubsetMixturePredictor:
         Z = np.where(valid_mass > 0, valid_mass, 1.0)[:, None]
         tilde = piw / Z
 
-        none_valid = ~mask.any(axis=1)                     # no cell matched at all
+        # no cell with positive weight matched (no cell at all, or only cells whose weight
+        # is zero, as in a single-subset benchmark): use the prior predictive
+        none_valid = ~(valid_mass > 0)
         if none_valid.any():
             fb = self.subset_maker._fallback
             loc[none_valid, :] = float(fb["loc"][0])
