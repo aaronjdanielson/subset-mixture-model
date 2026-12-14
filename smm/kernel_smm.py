@@ -48,6 +48,8 @@ import numpy as np
 import torch
 from scipy.stats import norm, t as student_t
 
+from .scoring import interval_prob_std, log_score_terms
+
 SQRT2PI = math.sqrt(2.0 * math.pi)
 
 
@@ -359,6 +361,13 @@ class KernelSMM:
         A = np.take_along_axis(B[:, :P2], self._pattern_codes(Xq), axis=1)
         return A, B[:, P2]
 
+    def predict(self, df):
+        """Predictive mean: sum_i A_i(x) y_i plus the root share times the root
+        location (the training mean)."""
+        A, r = self.observation_weights(df)
+        mu = A @ self.ytr_
+        return mu + r * self.ytr_.mean() if self.root == "student" else mu
+
     def cdf_at(self, df, t, chunk=256):
         """Predictive distribution function F(t_q | x_q), one point per query row."""
         Xq = self._codes(df); t = np.asarray(t, float)
@@ -379,7 +388,7 @@ class KernelSMM:
         return out
 
     def score(self, df, T=2048, chunk=256, bins=None, zero=None):
-        """Metric dict (as experiments.metrics.score) and per-row arrays. bins =
+        """Metric dict (RMSE, MAE, NLL, CRPS, Cov95, IS95, Width) and per-row arrays. bins =
         (lo, hi) recorded-outcome intervals adds the log score of the recorded outcome."""
         Xq = self._codes(df); y = df[self.target].to_numpy(float)
         h = self.h_
@@ -392,7 +401,6 @@ class KernelSMM:
                            max(self.ytr_.max(), y.max()) + span, T)
         Phi = norm.cdf((grid[None, :] - self.ytr_[:, None]) / h)
         mean, logf, crps, lo, hi, pbin = [], [], [], [], [], []
-        from experiments.metrics import interval_prob_std, log_score_terms
         if self.root == "student":
             loc, sc2, nu = self._root_student(st["N"][:, 0], st["SY"][:, 0], st["SY2"][:, 0])
         for a in range(0, len(df), chunk):

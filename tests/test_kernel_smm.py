@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.stats import norm
 
 from smm.kernel_smm import KernelSMM, _popcount
@@ -113,7 +114,7 @@ def test_root_share_distribution_cdf_crps_and_log_score_match_definition():
     predictive CDF, CRPS, density and recorded-outcome probability of the fitted model
     must equal those of the root-plus-kernels expansion built from the definition."""
     from scipy.stats import t as student_t
-    from experiments.metrics import interval_prob_std
+    from smm.scoring import interval_prob_std
     tr, va, te = _data(120, 5), _data(60, 6), _data(30, 7)
     m = KernelSMM(FEAT, "y", h_mult=(0.3,), gammas=(1.0,), kappa1=4.0, root="student",
                   epochs=60).fit(tr, va)
@@ -146,7 +147,7 @@ def test_root_share_distribution_cdf_crps_and_log_score_match_definition():
 
 def test_recorded_outcome_probability_for_smm_mixture():
     from smm import HRSMM
-    from experiments.metrics import smm_interval_prob
+    smm_interval_prob = pytest.importorskip("experiments.metrics").smm_interval_prob  # repo only
     tr, te = _data(250, 8), _data(40, 9)
     m = HRSMM(FEAT, "y", epochs=60).fit(tr)
     y = te["y"].to_numpy(float)
@@ -156,7 +157,7 @@ def test_recorded_outcome_probability_for_smm_mixture():
 
 
 def test_cdf_at_matches_recorded_outcome_probability():
-    from experiments.kernel_baseline import LiRacine
+    LiRacine = pytest.importorskip("experiments.kernel_baseline").LiRacine  # repo only
     tr, va, te = _data(150, 10), _data(60, 11), _data(25, 12)
     y = te["y"].to_numpy(float)
     lo, hi = y - 0.05, y + 0.05

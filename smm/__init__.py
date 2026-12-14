@@ -35,6 +35,23 @@ from .hierarchy import HierarchicalCellConfig
 from .gating import ReliabilityGateConfig
 from .hr_smm import HRSMM, compare_hrsmm_variants
 
+# Kernel cells (H-SMM-K): every cell's predictive distribution is a kernel density of
+# its training responses, pooled toward its parents. Experimental.
+from .kernel_smm import KernelSMM
+
+# Historical-observation provenance: the forecast mean as a weighted average of
+# training outcomes (also available as SMM.explain_observations).
+from .provenance import observation_weights, explain_observations
+
+# scikit-learn-style facade: fit(X, y), predict, predict_interval, score, get_params...
+from .estimator import SubsetMixtureRegressor, predictive_scorer
+
+# The scalable pattern-space estimators (many rows, up to 15 features) are
+# EXPERIMENTAL and live in their own module:
+#     from smm.scalable import StudentHSMM, KernelHSMM
+
+__version__ = "2.0.0"
+
 # Universe-Discovery SMM is EXPERIMENTAL and deactivated from the public API.
 # A synthetic evaluation (paper/legacy/universe_discovery_smm.tex, Sec. "Empirical
 # assessment") showed it recovers planted high-order structure and compresses the
@@ -44,6 +61,9 @@ from .hr_smm import HRSMM, compare_hrsmm_variants
 #     from smm.universe_discovery import UniverseDiscoverySMM, UniverseDiscoveryConfig
 
 __all__ = [
+    # scikit-learn-style regressor
+    "SubsetMixtureRegressor",
+    "predictive_scorer",
     # High-level estimator
     "SMM",
     "compare_smm_variants",
@@ -52,6 +72,11 @@ __all__ = [
     "compare_hrsmm_variants",
     "HierarchicalCellConfig",
     "ReliabilityGateConfig",
+    # Experimental kernel cells
+    "KernelSMM",
+    # Provenance
+    "observation_weights",
+    "explain_observations",
     # Priors / encoding
     "SubsetPrior",
     "CategoryEncoder",

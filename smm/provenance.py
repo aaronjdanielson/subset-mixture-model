@@ -100,6 +100,12 @@ def explain_observations(model, row_df, group_by="shared_features", baseline=Non
     attrs: baseline, predicted_mean, root_mass, ess (= 1 / sum A_i^2).
     """
     A, info = observation_weights(model, row_df)
+    return contribution_table(A, info, group_by=group_by, baseline=baseline)
+
+
+def contribution_table(A, info, group_by="shared_features", baseline=None):
+    """The table of `explain_observations` from observation weights A (summing to one)
+    and `info` with keys y, match, features, predicted_mean and root_mass."""
     y = info["y"]
     b = float(np.nanmean(y)) if baseline is None else float(baseline)
     contrib = np.where(A > 0, A * (y - b), 0.0)

@@ -24,6 +24,11 @@ SMM is a genuinely probabilistic method:
 - **Interpretation as diagnostics** — the learned weights are summarized by
   entropy, effective number of subsets, order-level mass, and concentration,
   rather than claimed to be a sparse ANOVA decomposition.
+- **Provenance** — the forecast mean is an exact weighted average of training
+  outcomes; `explain_observations` shows which historical rows carry it.
+- **Hierarchical and kernel cells (experimental)** — `HRSMM` pools each cell toward
+  its lower-order parents, `KernelSMM` gives cells kernel densities, and
+  `smm.scalable` fits both on large data.
 
 ---
 
@@ -78,6 +83,44 @@ print("CRPS :", round(model.crps(test, y_test), 3))
 print("cov95:", round(float(((y_test >= lo) & (y_test <= hi)).mean()), 3))
 ```
 
+### scikit-learn-style interface
+
+`SubsetMixtureRegressor` wraps the estimators below behind the usual
+`fit(X, y)` / `predict(X)` interface. It follows scikit-learn's conventions without
+depending on scikit-learn, so it works with `clone`, `Pipeline`, `GridSearchCV` and
+`cross_val_score`, and it passes scikit-learn's own estimator checks.
+
+```python
+from smm import SubsetMixtureRegressor, predictive_scorer
+
+X = df[["region", "season", "tier"]]       # any hashable categorical values
+model = SubsetMixtureRegressor().fit(X[:1700], y[:1700])   # holds out 20% for selection
+
+mean, std = model.predict(X[1700:], return_std=True)
+lo, hi = model.predict_interval(X[1700:], level=0.9).T
+q = model.predict_quantiles(X[1700:], (0.1, 0.5, 0.9))       # shape (n, 3)
+F = model.predict_cdf(X[1700:], y[1700:])                    # PIT values
+model.score(X[1700:], y[1700:])            # mean log predictive density (higher is better)
+model.crps(X[1700:], y[1700:])             # mean CRPS (lower is better)
+model.explain(X[1700:].iloc[[0]])          # training rows behind one forecast
+model.subset_weights_.head()               # fitted weight of each feature subset
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `cells` | `"student"` | `"student"` (conjugate Student-t cells) or `"kernel"` (kernel-density cells) |
+| `pooling` | `"parents"` | pool each cell toward its drop-one parents (H-SMM) or toward the root (`"global"`) |
+| `order_gamma` | `(0, 0.5, 1)` | growth of pooling strength with order; the best on validation is kept |
+| `engine` | `"auto"` | `"lattice"` (all subsets' cells; supports `max_order`) or `"pattern"` (many rows, ≤ 15 features) |
+| `validation_fraction` | `0.2` | share held out when `fit` gets no `X_val, y_val` |
+
+`score` is the mean log predictive density, a proper scoring rule and the criterion
+the weights are fitted by, so `GridSearchCV` selects by it by default (it is not
+R²). For other criteria pass `scoring=predictive_scorer("crps")` (also
+`"log_score"`, `"rmse"`, `"mae"`, `"interval_score"`). Every column is treated as
+categorical, and levels unseen in `fit` simply match no cell; bin continuous
+features first (the estimator warns when a column looks continuous).
+
 ### Why this prediction? Uncertainty decomposition
 
 ```python
@@ -86,6 +129,10 @@ mean, std, aleatoric_std, epistemic_std = model.predict_with_uncertainty(
 )
 # std**2 == aleatoric**2 + epistemic**2  (within-cell noise vs. everything else)
 ```
+
+Mixture-weight uncertainty (Laplace) is reported separately: it is not part of
+`std`, and `model.interval(test, include_weight_uncertainty=True)` widens intervals
+by it.
 
 ### Which interactions matter? Global diagnostics
 
@@ -187,9 +234,110 @@ model.predict(test); model.nll(test, y); model.interval(test)   # same API as SM
 compare_hrsmm_variants(train, test, features, "y", val_df=val)
 ```
 
+**What the hierarchy borrows.** `HierarchicalCellConfig` separates the parts of the
+pooling, so each can be switched off on its own:
+
+| Option | Default | Effect |
+|---|---|---|
+| `order_gamma` | `0.5` | pseudo-count grows with order: `kappa_k = kappa0 * exp(order_gamma * (k - 1))` |
+| `pool_location` | `True` | center each cell's prior mean on its parents (`False`: on the grand mean) |
+| `pool_scale` | `True` | center each cell's prior variance on its parents' predictive variance plus their disagreement (`False`: on the global variance) |
+| `parent_policy` | `"inverse_variance_mixture"` | weight parents by `(n_p + 1) / V_p`; `"equal"` weights them equally |
+
+`pool_location=False, pool_scale=False, order_gamma=0` gives the ordinary,
+globally centered SMM cells.
+
 It shares SMM's exact-mixture predictive, cross-fitting, and diagnostics. It is
 experimental: the interface may change, and for a stable, well-characterized model the
 plain `SMM` remains the default.
+
+---
+
+## Which training rows drive a forecast? Provenance
+
+Every fitted cell location is a convex combination of training outcomes, so the
+forecast mean of `SMM` and `HRSMM` is an exact weighted average of the training
+responses, `E[Y | x] = sum_i A_i(x) y_i` with `A_i(x) >= 0` summing to one.
+`explain_observations` groups the training rows by the set of features they share
+with the query; each row is in exactly one group, so the contributions add up to the
+forecast minus the baseline (the training mean by default).
+
+```python
+row = test.iloc[[0]]
+table = model.explain_observations(row)        # or smm.explain_observations(model, row)
+print(table[["shared_features", "rows", "weight", "mean_y", "contribution"]])
+print(table.attrs["predicted_mean"], table.attrs["ess"])   # forecast; effective rows
+
+A, info = smm.observation_weights(model, row)  # A_i(x) for every training row
+```
+
+`A(x)` explains the forecast **mean**; intervals come from the full mixture
+distribution. The weights are a realized decomposition: the mixture and parent
+weights were themselves fitted from the outcomes, so `A_i(x)` is not a derivative of
+the forecast in `y_i`.
+
+---
+
+## Kernel cells (experimental)
+
+`KernelSMM` (H-SMM-K) keeps the hierarchy and the mixture but replaces each cell's
+Student-t with a kernel density of the cell's training responses, pooled toward its
+parents the same way. The predictive distribution is then a weighted kernel density
+of the training responses, which can follow skewed, multimodal or bounded outcomes
+that a Student-t cannot. The root is a heavy-tailed Student-t by default
+(`root="student"`).
+
+```python
+from smm import KernelSMM
+
+k = KernelSMM(features, "y").fit(train, val)   # selects bandwidth and gamma on val CRPS
+metrics, rows = k.score(test)                  # RMSE, NLL, CRPS, Cov95, IS95, Width
+A, root_share = k.observation_weights(test)    # weight of every training row, per query
+F = k.cdf_at(test, test["y"].to_numpy())       # predictive CDF at given points (e.g. PIT)
+```
+
+The bandwidth multiple and `gamma` are selected on the validation split by CRPS (the
+log score is unbounded as the bandwidth shrinks when outcomes are tied).
+`select="paired"` (default) takes the largest bandwidth whose validation CRPS is
+within one paired standard error of the best; `"1se"` and `"min"` are also kept, and
+`k.use("min")` switches. Pass `bins=(lo, hi)` to `score` to add the log score of
+an interval-recorded outcome (e.g. a value rounded to whole units).
+
+---
+
+## Large data: `smm.scalable` (experimental)
+
+`smm.scalable` computes the same two estimators for many rows (the paper fits them
+on up to 169,120 training rows) with up to 15 features and the full set of `2^D − 1`
+subsets:
+
+```python
+from smm.scalable import StudentHSMM, KernelHSMM
+
+h = StudentHSMM(features, "y").fit(train, val)    # = HRSMM, best of gamma in {0, 0.5, 1}
+metrics, rows = h.score(test)
+
+hk = KernelHSMM(features, "y").fit(train, val)    # = KernelSMM
+metrics, rows = hk.score(test)
+```
+
+For a query `x` and a training row `j`, the set of features on which they agree (a
+D-bit pattern) decides which of `x`'s cells contain `j`. Every cell statistic at `x`
+is therefore a superset sum over patterns, accumulated in one pass over (query,
+training row) pairs; the observation weights take `O(D 2^D)` per query. Queries are
+processed in blocks, so memory stays bounded.
+
+At their default settings both classes reproduce the package estimators exactly
+(`tests/test_scalable.py`). Options for very large data:
+
+| Option | Class | Effect |
+|---|---|---|
+| `fit_rows`, `val_rows` | both | fit the mixture weights (and bandwidth) on a subsample; cell statistics and predictions still use every row, and the Dirichlet prior keeps its full-data strength |
+| `prune_eps`, `prune_max` | `StudentHSMM` | evaluate CDF-based scores on the components holding `1 - prune_eps` of each query's weight |
+| `exact=False`, `G` | `KernelHSMM` | evaluate the CDF after binning the training responses onto `G` grid nodes |
+| `threads` | both | torch threads (and scoring threads for `StudentHSMM`) |
+
+Means and log densities stay exact under every option. The interface may change.
 
 ---
 
@@ -213,9 +361,9 @@ alternative to gradient-boosted trees in that regime, not a general replacement.
 ## Citation
 
 ```bibtex
-@article{danielson2026smm,
-  title   = {Subset Mixture Models: Interpretable Probabilistic Aggregation
-             of Partition Estimators for Categorical Regression},
+@article{danielson2026hsmm,
+  title   = {Hierarchical Subset Mixtures for Probabilistic Regression
+             with Categorical Predictors},
   author  = {Danielson, Aaron John},
   journal = {Under review},
   year    = {2026},
