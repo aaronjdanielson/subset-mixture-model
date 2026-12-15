@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "subset-mixture-model"
+abstract: >-
+  Hierarchical subset mixtures for probabilistic regression with categorical
+  predictors: parent-pooled Student-t and kernel cells over all feature subsets,
+  combined by cross-fitted log-score weights.
+type: software
+authors:
+  - family-names: Danielson
+    given-names: Aaron John
+    affiliation: "The University of Texas at Austin"
+license: MIT
+version: 2.0.0
+date-released: 2026-12-15
+doi: 10.5281/zenodo.25245139
+repository-code: "https://github.com/aaronjdanielson/subset-mixture-model"
+url: "https://pypi.org/project/subset-mixture-model/"
+keywords:
+  - probabilistic regression
+  - categorical predictors
+  - mixture models
+  - empirical Bayes
+  - uncertainty quantification
