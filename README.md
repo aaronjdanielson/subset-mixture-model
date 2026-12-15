@@ -2,6 +2,7 @@
 
 [![PyPI version](https://badge.fury.io/py/subset-mixture-model.svg)](https://pypi.org/project/subset-mixture-model/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25245139.svg)](https://doi.org/10.5281/zenodo.25245139)
 
 **SMM** is an interpretable, uncertainty-aware regression method for data with
 categorical features. It learns a global convex mixture over *subset-induced
@@ -372,6 +373,22 @@ alternative to gradient-boosted trees in that regime, not a general replacement.
   author  = {Danielson, Aaron John},
   journal = {Under review},
   year    = {2026},
+}
+```
+
+To cite the software, use its Zenodo record. The DOI
+[10.5281/zenodo.25245139](https://doi.org/10.5281/zenodo.25245139) always resolves to
+the latest release; each release also has its own DOI (2.0.0:
+[10.5281/zenodo.25245140](https://doi.org/10.5281/zenodo.25245140)).
+
+```bibtex
+@software{danielson2026smm,
+  title   = {subset-mixture-model},
+  author  = {Danielson, Aaron John},
+  year    = {2026},
+  version = {2.0.0},
+  doi     = {10.5281/zenodo.25245140},
+  url     = {https://github.com/aaronjdanielson/subset-mixture-model},
 }
 ```
 
