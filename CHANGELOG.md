@@ -45,25 +45,44 @@ work as before.
   dropped flat directions. With a flat likelihood (two identical predictors) it gave a
   variance of 1.25 for a weight in [0, 1] at `alpha0=0.1`, and 0 at `alpha0=0`
   (exact: 0.078 and 0.083). It is now the Laplace approximation in the softmax basis
-  (MacKay 1998), whose change of variables gives exponents alpha; its Hessian is
-  inverted on the directions that change the weights, keeping flat directions at the
-  prior's spread. `weight_intervals` and `order_mass_intervals` are quantiles of
-  weight draws (`SMM.weight_draws`, `laplace.sample_weights`), so they stay in [0, 1].
-  On the example above the draw variance is 0.065 and 0.069. This affects
-  `laplace=True` output only (weight intervals, the sensitivity D, and
-  `include_weight_uncertainty`), not fitted weights or predictive distributions.
+  (MacKay 1998), whose change of variables gives exponents alpha; its Hessian
+  (analytic) is inverted on the directions that change the weights, keeping flat
+  directions at the prior's spread, and it is **centred at the mode of the logit
+  density** (`laplace.laplace_logits`), not at the fitted logits. In a two-subset
+  example the 2.5% quantile of a weight was 0.68 against an exact 0.93; it is now 0.88.
+  `weight_draws(importance=True)` reweights the Laplace draws by the exact posterior
+  density and resamples (0.93 on that example); with many subsets its effective
+  sample size is often too small, so it is opt-in and warns when it is.
+  `weight_intervals` and `order_mass_intervals` are quantiles of weight draws, so
+  they stay in [0, 1], and now also report the posterior median. The intervals
+  describe the working posterior of the cross-fitted training objective; the fitted
+  weights are early-stopped on validation NLL when `val_df` is given and can lie
+  outside them (on the NBA benchmark the fitted order-2 mass is 0.42 against a
+  posterior interval of [0.70, 0.85], and the fitted weights forecast better on
+  validation and test data). This affects `laplace=True` output only (weight
+  intervals, the sensitivity D, and `include_weight_uncertainty`), not fitted weights
+  or predictive distributions.
 - **Kernel-cell scores depended on other rows' outcomes.** `KernelSMM.score` and
   `KernelHSMM.score` built their evaluation grid from the range of the outcomes being
   scored, so one row's interval and CRPS moved when another row's outcome changed. The
-  grid is now fixed by the training data (`scoring.outcome_free_grid`), and the CRPS
-  of an outcome beyond the grid adds the stretch from the grid's end
-  (`scoring.crps_on_grid`). Splits whose outcomes all lie in the training range are
-  unchanged; on splits with one or two outside it, the mean CRPS changes by about
-  0.03% and coverage, interval score and log scores do not change.
+  grid is now fixed by the training data (`scoring.outcome_free_grid`).
+- **Kernel-cell scores truncated the Student-t root.** The fixed grid cut off the
+  heavy tails of the root component: for an unseen category the 95% interval was
+  clipped to the grid ([-4, 4] against an exact [-6.51, 6.51]) and the CRPS of an
+  outcome at 50 was 41.43 against 48.27. Beyond the grid the CRPS is now integrated
+  by Gauss-Legendre rules on mapped half-lines and quantiles are found by bisection
+  (`scoring.crps_on_grid`, `scoring.quantile_on_grid`), and the grid cell holding
+  the outcome is split at it rather than integrated across the jump. Kernel-cell
+  CRPS agrees with quadrature to about 1e-6 relative; on the benchmark splits it
+  changes by at most 0.2% (mostly well under 0.1%), and log scores, NLL and
+  coverage do not change.
 - **Distinct numeric categories collapsed.** `CategoryEncoder` truncated numeric
-  columns to integers, so levels 0.1 and 0.9 shared a cell. Only integer-valued
-  numeric columns are now passed through as codes; others are coded as labels, and a
-  non-integer value unseen in training matches no cell.
+  columns to integers, so levels 0.1 and 0.9 shared a cell, and it converted integer
+  columns to float, so IDs above 2^53 (2^53 and 2^53 + 1) shared one. Only
+  integer-valued numeric columns with values in [-2^31, 2^31) are now passed through
+  as codes, checked in their own dtype; others (non-integer values, large IDs) are
+  coded as labels and keep their original values, and a value unseen in training
+  matches no cell.
 - **`HRSMM` ignored top-level `kappa0` and `a0`.** The hierarchical cells read
   `HierarchicalCellConfig`, so `HRSMM(..., kappa0=5)` had no effect. A top-level value
   now sets the config when `hierarchy` is not given, and conflicting values raise.

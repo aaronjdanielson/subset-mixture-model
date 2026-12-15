@@ -53,7 +53,8 @@ from scipy.stats import norm, t as student_t
 from . import cells as C
 from .crossfit import make_folds
 from .model import SubsetWeightsModel, order_aware_alpha
-from .scoring import crps_on_grid, interval_prob_std, log_score_terms, outcome_free_grid
+from .scoring import (crps_on_grid, interval_prob_std, kernel_root_tail, log_score_terms,
+                      outcome_free_grid, quantile_on_grid)
 
 __all__ = ["StudentHSMM", "KernelHSMM", "Lattice", "Pairs", "superset_sum", "subset_sum"]
 
@@ -581,16 +582,20 @@ class KernelHSMM:
             f = (B * st["H_raw"][0]).sum(1)
             if bins is not None:
                 pb = (B * st["PW"][0]).sum(1)
-            Fb = np.empty((len(yb), T))
+            Fb, mass = np.empty((len(yb), T)), np.empty(len(yb))
             for s2 in _blocks(len(yb), max(1, self.pair_chunk // self.n_)):
                 A = np.take_along_axis(B[s2], code[s2].astype(np.int64), axis=1)
                 Fb[s2] = (A @ Phi) if self.exact else (self._bin_weights(A) @ Phi)
+                mass[s2] = A.sum(1)
+            sd, tail = None, kernel_root_tail(mass, grid)
             if self.root == "student":
                 loc, sc2, nu = self._root_student(st["N"][:, 0], st["SY"][:, 0], st["SY2"][:, 0])
                 mu = mu + r * loc
                 f = f + r * student_t.pdf(yb, nu, loc, np.sqrt(sc2))
                 Fb = Fb + r[:, None] * student_t.cdf(grid[None, :], nu, loc[:, None],
                                                      np.sqrt(sc2)[:, None])
+                sd = np.sqrt(sc2)
+                tail = kernel_root_tail(mass, grid, r, loc, sd, nu)
                 if bins is not None:
                     s_ = np.sqrt(sc2)
                     pb = pb + r * interval_prob_std(
@@ -600,10 +605,9 @@ class KernelHSMM:
             out["dmix"].append(np.where(any_obs, np.nansum(w * np.nan_to_num(
                 rec["dens"][:, self.cols_]), 1), rec["dens"][:, 0]))
             out["mean"].append(mu); out["logf"].append(np.log(np.maximum(f, 1e-300)))
-            out["crps"].append(crps_on_grid(Fb, grid, yb))
-            Fs = Fb + 1e-12 * np.arange(T)[None, :]
-            out["lo"].append([np.interp(0.025, fr, grid) for fr in Fs])
-            out["hi"].append([np.interp(0.975, fr, grid) for fr in Fs])
+            out["crps"].append(crps_on_grid(Fb, grid, yb, tail, sd))
+            out["lo"].append(quantile_on_grid(Fb, grid, 0.025, tail, sd))
+            out["hi"].append(quantile_on_grid(Fb, grid, 0.975, tail, sd))
             if bins is not None:
                 out["pb"].append(pb)
         mean, logf, crps = (np.concatenate(out[k]) for k in ("mean", "logf", "crps"))

@@ -48,7 +48,8 @@ import numpy as np
 import torch
 from scipy.stats import norm, t as student_t
 
-from .scoring import crps_on_grid, interval_prob_std, log_score_terms, outcome_free_grid
+from .scoring import (crps_on_grid, interval_prob_std, kernel_root_tail, log_score_terms,
+                      outcome_free_grid, quantile_on_grid)
 
 SQRT2PI = math.sqrt(2.0 * math.pi)
 
@@ -425,10 +426,14 @@ class KernelSMM:
                         lambda z: student_t.cdf(z, nu), lambda z: student_t.sf(z, nu))
                 pbin.append(pb)
             mean.append(mu); logf.append(np.log(np.maximum(f, 1e-300)))
-            crps.append(crps_on_grid(F, grid, y[a:b]))
-            Fs = F + 1e-12 * np.arange(T)[None, :]
-            lo.append([np.interp(0.025, fr, grid) for fr in Fs])
-            hi.append([np.interp(0.975, fr, grid) for fr in Fs])
+            if self.root == "student":
+                sd = np.sqrt(sc2[a:b])
+                tail = kernel_root_tail(A.sum(1), grid, r, loc[a:b], sd, nu)
+            else:
+                sd, tail = None, kernel_root_tail(A.sum(1), grid)
+            crps.append(crps_on_grid(F, grid, y[a:b], tail, sd))
+            lo.append(quantile_on_grid(F, grid, 0.025, tail, sd))
+            hi.append(quantile_on_grid(F, grid, 0.975, tail, sd))
         mean, logf, crps = map(np.concatenate, (mean, logf, crps))
         lo, hi = np.concatenate(lo), np.concatenate(hi)
         # the component recursion and the observation weights must agree

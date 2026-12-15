@@ -132,6 +132,7 @@ class HRSMM(SMM):
         self.weight_vector_ = torch.softmax(model.eta.detach(), dim=0)
         self.predictor_ = ReliabilityGatedPredictor(cf["full_maker"], model, self.gate, gvar, orders)
         self.sigma_pi_ = None                         # Laplace over (eta, beta) not implemented
+        self.sigma_eta_ = self.eta_laplace_ = None
         self._cf = cf
         return self
 

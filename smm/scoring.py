@@ -18,16 +18,123 @@ def interval_prob_std(zlo, zhi, cdf, sf):
     return np.maximum(p, 0.0)
 
 
-def crps_on_grid(F, grid, y):
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(40)
+_GL_X, _GL_W = 0.5 * (_GL_X + 1.0), 0.5 * _GL_W              # on (0, 1)
+
+
+def _ray(fun, a, c, sign, length=None):
+    """Per-row integral of fun(t) [m, k] along the ray t = a + sign * u, u in (0, length)
+    (length None: the half-line), by a 40-node Gauss-Legendre rule after the map
+    u = c s / (1 - s), which takes polynomially decaying tails to smooth integrands."""
+    a, c = np.asarray(a, float), np.asarray(c, float)
+    smax = np.ones_like(a) if length is None else length / (c + length)
+    s = smax[:, None] * _GL_X[None, :]                       # [m, k]
+    t = a[:, None] + sign * c[:, None] * s / (1.0 - s)
+    jac = c[:, None] / (1.0 - s) ** 2
+    return smax * np.sum(_GL_W[None, :] * jac * fun(t), axis=1)
+
+
+def _scales(tail_scale, grid, m):
+    if tail_scale is None:
+        return np.full(m, (float(grid[-1]) - float(grid[0])) / 10.0)
+    return np.broadcast_to(np.asarray(tail_scale, float), (m,)).copy()
+
+
+def crps_on_grid(F, grid, y, tail=None, tail_scale=None):
     """Per-row CRPS from CDF values F [m, T] on a grid fixed in advance (by the training
     data, never by the outcomes being scored, so one row's score cannot depend on
-    another's). Trapezoid rule on the grid; for y beyond an end of the grid, the
-    stretch from that end to y is added with F held at its end value."""
+    another's). Trapezoid rule on the grid.
+
+    Beyond the grid: `tail(t, rows)` gives the CDF of rows `rows` (an index array) at
+    points t [len(rows), k] outside the grid. With it, the two outer half-lines, and the
+    stretch to y when y lies outside the grid, are integrated by Gauss-Legendre rules on
+    mapped rays (scale `tail_scale` [m], default a tenth of the grid's span), so a
+    heavy-tailed component is not truncated. Without it, F is held at its end values
+    (exact when no mass lies beyond the grid)."""
     y = np.asarray(y, float)
     f = (F - (grid[None, :] >= y[:, None])) ** 2
     out = np.sum(0.5 * (f[:, 1:] + f[:, :-1]) * np.diff(grid), axis=1)
-    out = out + np.where(y < grid[0], (grid[0] - y) * (1.0 - F[:, 0]) ** 2, 0.0)
-    return out + np.where(y > grid[-1], (y - grid[-1]) * F[:, -1] ** 2, 0.0)
+    g0, g1 = float(grid[0]), float(grid[-1])
+    # the cell holding y: integrate F^2 up to y and (1 - F)^2 after it (F linear on the
+    # cell), not one trapezoid across the jump of the indicator
+    r = np.flatnonzero((y > g0) & (y < g1))
+    if r.size:
+        k = np.searchsorted(grid, y[r], side="right") - 1
+        a, b = grid[k], grid[k + 1]
+        Fa, Fb = F[r, k], F[r, k + 1]
+        Fy = Fa + (Fb - Fa) * (y[r] - a) / (b - a)
+        out[r] += (0.5 * (y[r] - a) * (Fa ** 2 + Fy ** 2)
+                   + 0.5 * (b - y[r]) * ((1.0 - Fy) ** 2 + (1.0 - Fb) ** 2)
+                   - 0.5 * (b - a) * (f[r, k] + f[r, k + 1]))
+    if tail is None:
+        out = out + np.where(y < g0, (g0 - y) * (1.0 - F[:, 0]) ** 2, 0.0)
+        return out + np.where(y > g1, (y - g1) * F[:, -1] ** 2, 0.0)
+    m = len(y)
+    c = _scales(tail_scale, grid, m)
+    allr = np.arange(m)
+    # above max(y, g1): int S^2; below min(y, g0): int F^2
+    out += _ray(lambda t: (1.0 - tail(t, allr)) ** 2, np.maximum(y, g1), c, +1.0)
+    out += _ray(lambda t: tail(t, allr) ** 2, np.minimum(y, g0), c, -1.0)
+    # y > g1: int_{g1}^{y} F^2 = (y - g1) - int_{g1}^{y} S (1 + F)
+    r = np.flatnonzero(y > g1)
+    if r.size:
+        out[r] += (y[r] - g1) - _ray(lambda t: (1.0 - tail(t, r)) * (1.0 + tail(t, r)),
+                                     np.full(r.size, g1), c[r], +1.0, length=y[r] - g1)
+    # y < g0: int_{y}^{g0} S^2 = (g0 - y) - int_{y}^{g0} F (2 - F)
+    r = np.flatnonzero(y < g0)
+    if r.size:
+        out[r] += (g0 - y[r]) - _ray(lambda t: tail(t, r) * (2.0 - tail(t, r)),
+                                     np.full(r.size, g0), c[r], -1.0, length=g0 - y[r])
+    return out
+
+
+def quantile_on_grid(F, grid, q, tail=None, tail_scale=None, iters=100):
+    """Per-row q-quantile of the CDF F [m, T] on `grid` (linear interpolation). A
+    quantile beyond an end of the grid is found by bisection on `tail` (see
+    `crps_on_grid`); without `tail` it is clipped to that end."""
+    T = F.shape[1]
+    Fs = F + 1e-12 * np.arange(T)[None, :]                  # strictly increasing for interp
+    out = np.array([np.interp(q, fr, grid) for fr in Fs])
+    if tail is None:
+        return out
+    g0, g1 = float(grid[0]), float(grid[-1])
+    c = _scales(tail_scale, grid, len(out))
+    for side, rows in ((+1, np.flatnonzero(F[:, -1] < q)), (-1, np.flatnonzero(F[:, 0] > q))):
+        if rows.size == 0:
+            continue
+        end = np.full(rows.size, g1 if side > 0 else g0)
+        step = c[rows].copy()
+        for _ in range(200):                                # widen until bracketed
+            Fb = tail(end[:, None] + side * step[:, None], rows)[:, 0]
+            done = (Fb >= q) if side > 0 else (Fb <= q)
+            if done.all():
+                break
+            step = np.where(done, step, 2.0 * step)
+        lo, hi = (end, end + step) if side > 0 else (end - step, end)
+        for _ in range(iters):
+            mid = 0.5 * (lo + hi)
+            above = tail(mid[:, None], rows)[:, 0] > q
+            hi = np.where(above, mid, hi); lo = np.where(above, lo, mid)
+        out[rows] = 0.5 * (lo + hi)
+    return out
+
+
+def kernel_root_tail(mass, grid, r=None, loc=None, scale=None, nu=None):
+    """Tail CDF (for `crps_on_grid` / `quantile_on_grid`) of a kernel-cell predictive:
+    Gaussian kernels at the training outcomes, total mass `mass` [m], plus a Student-t
+    root (share r, location loc, scale, df nu; r None: no root). The grid reaches at
+    least 6 h beyond every training outcome, so beyond it the kernels hold their total
+    mass (to within Phi(-6)) and only the root's distribution function moves."""
+    from scipy.stats import t as student_t
+    g1 = float(grid[-1])
+    mass = np.asarray(mass, float)
+
+    def tail(t, rows):
+        F = np.where(t >= g1, mass[rows, None], 0.0)
+        if r is not None:
+            F = F + r[rows, None] * student_t.cdf(t, nu, loc[rows, None], scale[rows, None])
+        return F
+    return tail
 
 
 def outcome_free_grid(ytr, h, T):

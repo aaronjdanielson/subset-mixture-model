@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.integrate import quad
 from scipy.stats import norm
 
 from smm.kernel_smm import KernelSMM, _popcount
@@ -133,10 +134,10 @@ def test_root_share_distribution_cdf_crps_and_log_score_match_definition():
                if obs else a[0])
         aq, rq = mix[:-1], mix[-1]
         assert np.allclose(aq, A[q], atol=1e-12) and abs(rq - r[q]) < 1e-12
-        F = aq @ norm.cdf((grid[None, :] - m.ytr_[:, None]) / h) + rq * student_t.cdf(grid, nu, loc, sd)
-        crps = np.sum(0.5 * ((F - (grid >= y[q]))[1:] ** 2 + (F - (grid >= y[q]))[:-1] ** 2)
-                      * np.diff(grid))
-        assert abs(crps - rows["crps"][q]) < 1e-10
+        Fx = lambda x: aq @ norm.cdf((x - m.ytr_) / h) + rq * student_t.cdf(x, nu, loc, sd)
+        crps = (quad(lambda x: Fx(x) ** 2, -np.inf, y[q], limit=400)[0]
+                + quad(lambda x: (1.0 - Fx(x)) ** 2, y[q], np.inf, limit=400)[0])
+        assert abs(crps - rows["crps"][q]) < 1e-5 * max(1.0, crps)   # exact, root tails included
         f = aq @ (norm.pdf((y[q] - m.ytr_) / h) / h) + rq * student_t.pdf(y[q], nu, loc, sd)
         assert abs(np.log(f) + rows["nll"][q]) < 1e-10
         pb = aq @ (norm.cdf((hi[q] - m.ytr_) / h) - norm.cdf((lo[q] - m.ytr_) / h)) + \

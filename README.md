@@ -133,7 +133,11 @@ mean, std, aleatoric_std, epistemic_std = model.predict_with_uncertainty(
 
 Mixture-weight uncertainty (Laplace) is reported separately: it is not part of
 `std`, and `model.interval(test, include_weight_uncertainty=True)` widens intervals
-by it.
+by it. The Laplace approximation is taken in the softmax basis and centred at the
+mode of the weights' working posterior (the cross-fitted training likelihood with
+the Dirichlet prior). When `val_df` is given the fitted weights are early-stopped on
+validation NLL, so they can differ from that posterior's centre; `weight_intervals()`
+reports both the fitted weight and the posterior median.
 
 ### Which interactions matter? Global diagnostics
 
@@ -207,7 +211,7 @@ Bases: `uniform`, `order_decay`, `prefer_orders`. Soft modifiers: `boost_subset`
 | `.explain(row, centered=True, by_order=)` | per-subset (or per-order) local contributions as *lift vs. baseline* |
 | `.cell_table(subset, sort_by=)` | the learned NIG cells: `n`, posterior mean, predictive sd, shrinkage |
 | `.reliability_report(df)` | per-row valid-subset mass, effective cell support `n_eff`, fallback flag |
-| `.weight_intervals() / .order_mass_intervals()` | Laplace posterior intervals on weights / order mass `M_k` (quantiles of weight draws, `.weight_draws()`) |
+| `.weight_intervals() / .order_mass_intervals()` | Posterior medians and intervals of weights / order mass `M_k` (quantiles of Laplace weight draws, `.weight_draws()`; `importance=True` reweights them by the exact posterior) |
 | `.calibration_stats(df, y) / .pit(df, y)` | exact-mixture coverage and PIT values |
 | `.interval(df, include_weight_uncertainty=True)` | intervals inflated for mixture-weight uncertainty |
 | `compare_smm_variants(train, test, features, target)` | one-call table over plug-in / NIG / cross-fit / uniform / best-subset |

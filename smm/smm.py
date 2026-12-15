@@ -16,6 +16,8 @@ favored or excluded. Set mode="plugin", cross_fit=False to recover the
 first-version plug-in behavior.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import torch
@@ -26,7 +28,7 @@ from .model import (
     SubsetWeightsModel, order_aware_alpha, subset_mixture_neg_log_posterior,
 )
 from .predictor import SubsetMixturePredictor
-from .laplace import (compute_logit_covariance, compute_posterior_covariance,
+from .laplace import (LogitPosterior, compute_posterior_covariance, laplace_logits,
                       predict_with_uncertainty, sample_weights)
 from .encoding import CategoryEncoder
 from . import cells as _cells
@@ -117,23 +119,40 @@ class SMM:
         self.model_ = model
         self.weight_vector_ = torch.softmax(model.eta.detach(), dim=0)
         self.predictor_ = SubsetMixturePredictor(cf["full_maker"], self.weight_vector_)
-        # Laplace approximation in the softmax basis (smm.laplace): Cov(eta), and the
-        # delta-method covariance of pi used for the fitted-mean sensitivity D.
-        self.sigma_eta_ = (compute_logit_covariance(model.eta, cf, self.alpha_)
-                           if self.laplace else None)
-        self.sigma_pi_ = (compute_posterior_covariance(model.eta, cf, self.alpha_,
-                                                       cov_eta=self.sigma_eta_)
-                          if self.laplace else None)
+        # Laplace approximation in the softmax basis (smm.laplace), centred at the mode of
+        # the logit density: Cov(eta), and the delta-method covariance of pi used for the
+        # fitted-mean sensitivity D.
+        self.eta_laplace_ = self.sigma_eta_ = self.sigma_pi_ = None
+        if self.laplace:
+            eta_m, cov = laplace_logits(model.eta, cf, self.alpha_)
+            self.eta_laplace_, self.sigma_eta_ = torch.from_numpy(eta_m), torch.from_numpy(cov)
+            self.sigma_pi_ = compute_posterior_covariance(self.eta_laplace_, cf, self.alpha_,
+                                                          cov_eta=self.sigma_eta_)
         self._cf = cf
         return self
 
-    def weight_draws(self, n_draws=2000, seed=None):
-        """Draws of the mixture weights [n_draws, |S|] from the Laplace approximation
-        (requires laplace=True)."""
+    def weight_draws(self, n_draws=2000, seed=None, importance=False, min_ess=200):
+        """Draws of the mixture weights [n_draws, |S|] from their working posterior given
+        the cross-fitted component densities (requires laplace=True).
+
+        Default: the Laplace approximation in the softmax basis, centred at the mode of
+        the logit density. importance=True uses it as a proposal, reweights by the exact
+        posterior density and resamples (`smm.laplace.sample_weights`); this removes the
+        Gaussian shape error when the effective sample size (`weight_draws_ess_`) is
+        adequate, and warns when it falls below `min_ess`, which is common with many
+        subsets (the proposal then misses the posterior's skew)."""
         if getattr(self, "sigma_eta_", None) is None:
             raise ValueError("weight draws need the Laplace approximation (laplace=True).")
-        return sample_weights(self.model_.eta, self.sigma_eta_, n_draws,
-                              self.seed if seed is None else seed)
+        post = LogitPosterior(self._cf, self.alpha_) if importance else None
+        W, self.weight_draws_ess_ = sample_weights(
+            self.eta_laplace_, self.sigma_eta_, n_draws,
+            self.seed if seed is None else seed, post=post, return_ess=True)
+        if importance and self.weight_draws_ess_ is not None and self.weight_draws_ess_ < min_ess:
+            warnings.warn(f"importance-weighted weight draws: effective sample size "
+                          f"{self.weight_draws_ess_:.0f} of {4 * n_draws} proposals is below "
+                          f"{min_ess}; the draws are unreliable (use importance=False or more "
+                          f"draws).", RuntimeWarning, stacklevel=2)
+        return W
 
     @staticmethod
     def _val_nll(model, val_comp):
@@ -231,36 +250,39 @@ class SMM:
                              "n_eff": n_eff, "fallback_used": c["none_valid"],
                              "epistemic_share": epi})
 
-    def _draw_quantiles(self, values, level, n_draws):
-        """(lo, hi) of `values(draws)` over Laplace weight draws; the point values when
-        the model was fitted without the Laplace approximation."""
+    def _draw_quantiles(self, values, level, n_draws, importance=False):
+        """(lo, median, hi) of `values(draws)` over posterior weight draws; the point values
+        when the model was fitted without the Laplace approximation."""
         pi = self.weight_vector_.numpy()
         if getattr(self, "sigma_eta_", None) is None:
             v = values(pi[None, :])[0]
-            return v, v
-        v = values(self.weight_draws(n_draws))
-        return (np.quantile(v, (1 - level) / 2, axis=0),
-                np.quantile(v, (1 + level) / 2, axis=0))
+            return v, v, v
+        v = values(self.weight_draws(n_draws, importance=importance))
+        return tuple(np.quantile(v, q, axis=0) for q in ((1 - level) / 2, 0.5, (1 + level) / 2))
 
-    def weight_intervals(self, level=0.95, n_draws=2000):
-        """Laplace posterior intervals of each subset weight (quantiles of weight draws,
-        so they stay in [0, 1])."""
+    def weight_intervals(self, level=0.95, n_draws=2000, importance=False):
+        """Posterior intervals (and medians) of each subset weight, from weight draws
+        (`weight_draws`), so they stay in [0, 1]. `weight` is the fitted weight, a
+        MAP-type estimate on the simplex; with diffuse weights it can lie outside the
+        interval, whose centre is the posterior's."""
         pi = self.weight_vector_.numpy()
-        lo, hi = self._draw_quantiles(lambda W: W, level, n_draws)
+        lo, med, hi = self._draw_quantiles(lambda W: W, level, n_draws, importance)
         out = pd.DataFrame({"subset": self.subsets_, "order": [len(s) for s in self.subsets_],
-                            "weight": pi, "lo": lo, "hi": hi})
+                            "weight": pi, "median": med, "lo": lo, "hi": hi})
         return out.sort_values("weight", ascending=False).reset_index(drop=True)
 
-    def order_mass_intervals(self, level=0.95, n_draws=2000):
-        """Laplace posterior intervals of the weight mass M_k of each interaction order."""
+    def order_mass_intervals(self, level=0.95, n_draws=2000, importance=False):
+        """Posterior intervals (and medians) of the weight mass M_k of each interaction
+        order; M_k is the fitted value (see `weight_intervals`)."""
         pi = self.weight_vector_.numpy()
         orders = np.array([len(s) for s in self.subsets_])
         ks = sorted(set(orders.tolist()))
         E = np.stack([(orders == k).astype(float) for k in ks], axis=1)    # [|S|, K]
-        lo, hi = self._draw_quantiles(lambda W: W @ E, level, n_draws)
+        lo, med, hi = self._draw_quantiles(lambda W: W @ E, level, n_draws, importance)
         M = pi @ E
-        return pd.DataFrame([{"order": int(k), "M_k": float(M[j]), "lo": float(lo[j]),
-                              "hi": float(hi[j])} for j, k in enumerate(ks)])
+        return pd.DataFrame([{"order": int(k), "M_k": float(M[j]), "median": float(med[j]),
+                              "lo": float(lo[j]), "hi": float(hi[j])}
+                             for j, k in enumerate(ks)])
 
 
 # ---------------------------------------------------------------------- #
