@@ -21,9 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        # 3.9 is the oldest version pyproject.toml allows.
-        python-version: ["3.9", "3.11", "3.13"]
+        python-version: ["3.11", "3.13"]
         include:
+          # 3.9 is the oldest version pyproject.toml allows. The Ubuntu 26.04 image
+          # behind ubuntu-latest has no 3.9 build, so this job uses 24.04.
+          - os: ubuntu-24.04
+            python-version: "3.9"
           - os: macos-latest
             python-version: "3.13"
     steps:
