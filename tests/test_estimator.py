@@ -174,11 +174,26 @@ def test_continuous_feature_warns():
 
 
 try:
+    import re
     import sklearn
     from sklearn.utils.estimator_checks import parametrize_with_checks
-    _HAVE_CHECKS = tuple(int(v) for v in sklearn.__version__.split(".")[:2]) >= (1, 6)
+    _SKLEARN_VERSION = tuple(int(v) for v in re.match(
+        r"(\d+)\.(\d+)(?:\.(\d+))?", sklearn.__version__).groups(default="0"))
+    _HAVE_CHECKS = _SKLEARN_VERSION >= (1, 6, 0)
 except ImportError:          # pragma: no cover
     _HAVE_CHECKS = False
+
+
+def _expected_failed_checks(estimator):
+    # In scikit-learn 1.6.0-1.7.0 this check casts its data to int32 for an estimator
+    # with categorical input and then subtracts the float mean in place, which raises
+    # before the estimator is called. Fixed in 1.7.1; 1.6.1 is the last release for
+    # Python 3.9.
+    if _SKLEARN_VERSION < (1, 7, 1):
+        return {"check_positive_only_tag_during_fit":
+                "scikit-learn < 1.7.1 fails inside the check for categorical input"}
+    return {}
+
 
 if _HAVE_CHECKS:
     @parametrize_with_checks([
@@ -186,7 +201,7 @@ if _HAVE_CHECKS:
                                patience=5),
         SubsetMixtureRegressor(cells="kernel", order_gamma=(0.0,), bandwidths=(0.5, 1.0),
                                n_folds=2, epochs=20, patience=5),
-    ])
+    ], expected_failed_checks=_expected_failed_checks)
     def test_scikit_learn_estimator_checks(estimator, check):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
