@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        # 3.9 is the oldest version pyproject.toml allows.
+        python-version: ["3.9", "3.11", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install --upgrade pip
+      # The default Linux wheel bundles CUDA (several GB). Everything here runs on CPU.
+      - name: Install CPU-only PyTorch
+        if: runner.os == 'Linux'
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      # scikit-learn runs the estimator-compatibility tests; without it they are skipped.
+      - name: Install package
+        run: python -m pip install ".[dev]" scikit-learn
+      # Includes tests/test_readme.py, which runs every Python example in README.md.
+      - name: Run tests
+        run: python -m pytest -q
+
+  build:
+    name: Build and test distributions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade pip
+      # readme_renderer[md] lets twine render the Markdown README as PyPI will.
+      - run: python -m pip install build twine "readme_renderer[md]"
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - name: Install the wheel
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "$(ls dist/*.whl)" pytest scikit-learn
+      # The sdist ships the tests and the README. They run from a directory without the
+      # smm/ sources, so they import the installed wheel, not the source tree.
+      - name: Run the sdist's tests against the installed wheel
+        run: |
+          mkdir sdist wheel-tests
+          tar -xzf dist/*.tar.gz -C sdist --strip-components=1
+          cp -r sdist/tests sdist/README.md wheel-tests/
+          cd wheel-tests
+          python -c "import smm; assert 'site-packages' in smm.__file__, smm.__file__; print(smm.__file__)"
+          python -m pytest -q -p no:cacheprovider
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/

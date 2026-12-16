@@ -18,10 +18,14 @@ SMM is a genuinely probabilistic method:
 - **Conjugate Student-t cells** — each cell uses a Normal-Inverse-Gamma
   posterior, so its predictive component is a Student-t that widens and grows
   heavy tails in sparse cells (the plug-in Gaussian is the large-sample limit).
-- **Exact mixture inference** — NLL, CDF, central intervals (by bisection) and
-  CRPS are computed exactly from the mixture of Student-t components.
-- **Four-part predictive variance** — within-cell noise, cell-estimation
-  uncertainty, subset-resolution disagreement, and weight uncertainty (Laplace).
+- **Exact mixture inference** — the log density and CDF are those of the mixture of
+  Student-t components itself (no Gaussian approximation); central intervals invert
+  that CDF by bisection, and CRPS integrates it numerically (relative error below
+  5e-5).
+- **Predictive variance in three parts** — within-cell noise, cell-estimation
+  uncertainty, and disagreement between subset resolutions add up to the variance
+  of the mixture. Uncertainty in the mixture weights (Laplace) is reported
+  separately, as the sensitivity of the forecast mean.
 - **Interpretation as diagnostics** — the learned weights are summarized by
   entropy, effective number of subsets, order-level mass, and concentration,
   rather than claimed to be a sparse ANOVA decomposition.
@@ -67,17 +71,17 @@ y = 5.0 * region + 3.0 * (season == 1) * tier + rng.normal(0, 2.0, N)
 df = pd.DataFrame({"region": region, "season": season, "tier": tier, "y": y})
 
 train, val, test = df[:1400], df[1400:1700], df[1700:]
-FEATURES, TARGET = ["region", "season", "tier"], "y"
+features, target = ["region", "season", "tier"], "y"
 
 # --- fit: cross-fitted weights + conjugate Student-t cells + Laplace UQ ---
-model = SMM(FEATURES, TARGET, kappa0=1.0, lam=0.5).fit(train, val)
+model = SMM(features, target, kappa0=1.0, lam=0.5).fit(train, val)
 
 # --- point prediction and a full predictive distribution ---
 mean = model.predict(test)
 mean, std = model.predict_with_uncertainty(test)
 lo, hi = model.interval(test, level=0.95)          # exact mixture interval
 
-y_test = test[TARGET].values
+y_test = test[target].values
 print("RMSE :", np.sqrt(np.mean((mean - y_test) ** 2)).round(3))
 print("NLL  :", round(model.nll(test, y_test), 3))
 print("CRPS :", round(model.crps(test, y_test), 3))
@@ -94,19 +98,21 @@ depending on scikit-learn, so it works with `clone`, `Pipeline`, `GridSearchCV` 
 ```python
 from smm import SubsetMixtureRegressor, predictive_scorer
 
-X = df[["region", "season", "tier"]]       # any hashable categorical values
-model = SubsetMixtureRegressor().fit(X[:1700], y[:1700])   # holds out 20% for selection
+X = df[features]                           # any hashable categorical values
+reg = SubsetMixtureRegressor().fit(X[:1700], y[:1700])     # holds out 20% for selection
 
-mean, std = model.predict(X[1700:], return_std=True)
-lo, hi = model.predict_interval(X[1700:], level=0.9).T
-q = model.predict_quantiles(X[1700:], (0.1, 0.5, 0.9))       # shape (n, 3)
-F = model.predict_cdf(X[1700:], y[1700:])                    # PIT values
-draws = model.sample(X[1700:], n_draws=1000, random_state=0) # shape (n, 1000)
-model.score(X[1700:], y[1700:])            # mean log predictive density (higher is better)
-model.crps(X[1700:], y[1700:])             # mean CRPS (lower is better)
-model.explain(X[1700:].iloc[[0]])          # training rows behind one forecast
-model.subset_weights_.head()               # fitted weight of each feature subset
+mean, std = reg.predict(X[1700:], return_std=True)
+lo, hi = reg.predict_interval(X[1700:], level=0.9).T
+q = reg.predict_quantiles(X[1700:], (0.1, 0.5, 0.9))         # shape (n, 3)
+F = reg.predict_cdf(X[1700:], y[1700:])                      # PIT values
+draws = reg.sample(X[1700:], n_draws=1000, random_state=0)   # shape (n, 1000)
+reg.score(X[1700:], y[1700:])              # mean log predictive density (higher is better)
+reg.crps(X[1700:], y[1700:])               # mean CRPS (lower is better)
+reg.explain(X[1700:].iloc[[0]])            # training rows behind one forecast
+reg.subset_weights_.head()                 # fitted weight of each feature subset
 ```
+
+The examples below use the `SMM` model fitted in the Quickstart.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -169,7 +175,7 @@ print(model.explain(row))     # per-subset contributions; they sum to the predic
 | `.fit(df, val_df=None)` | cross-fit → optimize weights (early-stop on `val_df`) → Laplace |
 | `.predict(df)` | predictive mean |
 | `.predict_with_uncertainty(df, return_components=)` | mean, std [, aleatoric, epistemic] |
-| `.nll / .crps` | exact mixture proper scores |
+| `.nll / .crps` | proper scores of the mixture: exact log score; CRPS by numerical integration of the exact CDF |
 | `.interval(df, level)` | exact central interval via bisection on the mixture CDF |
 | `.weight_table / .diagnostics / .explain` | interpretability outputs |
 
@@ -186,7 +192,9 @@ To reproduce the first-version plug-in behavior, use
 
 **Raw categorical columns** are accepted directly — SMM encodes them internally and
 preserves labels, so `explain()` and `cell_table()` show `arena=MSG, day=Saturday`
-rather than integer codes.
+rather than integer codes. A missing value (`None`, `NaN`) in a label column is a
+level of its own, shown as `<missing>`; a value not seen in training matches no
+cell, so its forecast rests on the subsets that leave that feature out.
 
 **Control the prior over subsets** with a chainable `SubsetPrior`:
 
@@ -194,11 +202,11 @@ rather than integer codes.
 from smm import SMM, SubsetPrior
 
 prior = (SubsetPrior.order_decay(lam=0.6, strength=0.5)          # favor low order
-         .boost_subset(("arena", "day", "month"), factor=4.0)    # domain belief
-         .penalize_order_ge(5, factor=0.2)
-         .exclude_contains("leaky_feature"))                     # hard governance mask
+         .boost_subset(("season", "tier"), factor=4.0)           # domain belief
+         .penalize_order_ge(3, factor=0.2)
+         .exclude_contains("region"))                            # hard governance mask
 
-model = SMM(features, target, subset_prior=prior).fit(train, val)
+governed = SMM(features, target, subset_prior=prior).fit(train, val)
 ```
 
 Bases: `uniform`, `order_decay`, `prefer_orders`. Soft modifiers: `boost_subset`,
@@ -232,12 +240,12 @@ and off by default.
 ```python
 from smm import HRSMM, HierarchicalCellConfig, compare_hrsmm_variants
 
-model = HRSMM(features, "y",
-              hierarchy=HierarchicalCellConfig(order_gamma=0.5)).fit(train, val)
-model.predict(test); model.nll(test, y); model.interval(test)   # same API as SMM
+hmodel = HRSMM(features, target,
+               hierarchy=HierarchicalCellConfig(order_gamma=0.5)).fit(train, val)
+hmodel.predict(test); hmodel.nll(test, y_test); hmodel.interval(test)   # same API as SMM
 
 # ablation ladder: {smm, hierarchy_only, gate_only, full}
-compare_hrsmm_variants(train, test, features, "y", val_df=val)
+compare_hrsmm_variants(train, test, features, target, val_df=val)
 ```
 
 **What the hierarchy borrows.** `HierarchicalCellConfig` separates the parts of the
@@ -296,10 +304,10 @@ that a Student-t cannot. The root is a heavy-tailed Student-t by default
 ```python
 from smm import KernelSMM
 
-k = KernelSMM(features, "y").fit(train, val)   # selects bandwidth and gamma on val CRPS
-metrics, rows = k.score(test)                  # RMSE, NLL, CRPS, Cov95, IS95, Width
-A, root_share = k.observation_weights(test)    # weight of every training row, per query
-F = k.cdf_at(test, test["y"].to_numpy())       # predictive CDF at given points (e.g. PIT)
+k = KernelSMM(features, target).fit(train, val)   # selects bandwidth and gamma on val CRPS
+metrics, rows = k.score(test)                     # RMSE, NLL, CRPS, Cov95, IS95, Width
+A, root_share = k.observation_weights(test)       # weight of every training row, per query
+F = k.cdf_at(test, y_test)                        # predictive CDF at given points (e.g. PIT)
 ```
 
 The bandwidth multiple and `gamma` are selected on the validation split by CRPS (the
@@ -320,10 +328,10 @@ subsets:
 ```python
 from smm.scalable import StudentHSMM, KernelHSMM
 
-h = StudentHSMM(features, "y").fit(train, val)    # = HRSMM, best of gamma in {0, 0.5, 1}
+h = StudentHSMM(features, target).fit(train, val)    # = HRSMM, best of gamma in {0, 0.5, 1}
 metrics, rows = h.score(test)
 
-hk = KernelHSMM(features, "y").fit(train, val)    # = KernelSMM
+hk = KernelHSMM(features, target).fit(train, val)    # = KernelSMM
 metrics, rows = hk.score(test)
 ```
 
@@ -354,8 +362,9 @@ of *s* and models each resulting cell with a conjugate Normal-Inverse-Gamma
 posterior, giving a Student-t predictive component. A single global simplex
 weight vector π over all subsets is learned by MAP under an (optionally
 order-aware) Dirichlet prior, using out-of-fold cell statistics. The predictive
-distribution is the mixture ∑ₛ πₛ · tₛ, and uncertainty in π is propagated by a
-Laplace approximation in the low-dimensional logit space.
+distribution is the mixture ∑ₛ πₛ · tₛ. Uncertainty in π is summarized by a
+Laplace approximation in the low-dimensional logit space and reported separately
+from the predictive distribution.
 
 SMM is intended for problems whose predictive structure is concentrated in a
 modest number of naturally categorical features (full powerset for *D ≤ 8*;
@@ -386,8 +395,8 @@ the latest release; each release also has its own DOI (2.0.0:
   title   = {subset-mixture-model},
   author  = {Danielson, Aaron John},
   year    = {2026},
-  version = {2.0.0},
-  doi     = {10.5281/zenodo.25245140},
+  version = {2.0.1},
+  doi     = {10.5281/zenodo.25245139},
   url     = {https://github.com/aaronjdanielson/subset-mixture-model},
 }
 ```

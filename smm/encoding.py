@@ -10,6 +10,12 @@ Integer-valued numeric columns with values in [-2^31, 2^31) are treated as alrea
 coded (identity), so pre-encoded data passes through unchanged. Other numeric columns
 (e.g. 0.1, 0.9, or large integer IDs such as 2^53 + 1) are coded like labels, so
 distinct values stay distinct levels and keep their labels.
+
+In a label-coded column a missing value (None, NaN, pd.NA) is a level of its own,
+coded len(categories) and labelled "<missing>", while a value not seen in `fit` is
+coded -1, which no training row has. An unseen value therefore matches no cell, even
+when the training data contain missing values. (A column with missing values is
+never identity-coded.)
 """
 
 import numpy as np
@@ -72,7 +78,10 @@ class CategoryEncoder:
             if cats is None:
                 out[f] = _identity_codes(out[f], getattr(self, "unseen_code_", {}).get(f, -1))
             else:
-                out[f] = pd.Categorical(df[f], categories=cats).codes.astype(int)
+                codes = pd.Categorical(df[f], categories=cats).codes.astype(int)
+                # pandas codes missing and unseen values alike as -1: give missing
+                # values their own level so that unseen values cannot match them
+                out[f] = np.where(df[f].isna().to_numpy(), len(cats), codes)
         return out
 
     def decode(self, feature, code):
@@ -80,6 +89,8 @@ class CategoryEncoder:
         code = int(code)
         if cats is None:
             return code
+        if code == len(cats):
+            return "<missing>"
         return cats[code] if 0 <= code < len(cats) else "<unseen>"
 
     def decode_cell(self, subset, codes):

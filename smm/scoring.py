@@ -88,6 +88,35 @@ def crps_on_grid(F, grid, y, tail=None, tail_scale=None):
     return out
 
 
+def crps_standardized(cdf, y, mean, std, dens_y, grid_size=512, span=10.0):
+    """Per-row CRPS of continuous predictive distributions with CDF `cdf(t, rows)` (the
+    CDF of rows `rows`, an index array, at points t [len(rows), k]), mean `mean`,
+    standard deviation `std` and density `dens_y` at the outcome y.
+
+    The integral of (F(t) - 1{t >= y})^2 is taken on the standardized scale
+    z = (t - mean) / std by `crps_on_grid`: the trapezoid rule on `grid_size` points over
+    [-span, span], with the cell holding y split at y, and Gauss-Legendre rules beyond
+    the grid. Its leading error is then removed (Euler-Maclaurin): on each side of y the
+    trapezoid rule overstates the integral by h^2/12 times the change in the integrand's
+    slope, which jumps by 2 g(z_y) at y (g the standardized density, std * dens_y) and is
+    about zero at the grid's ends. Used by the Student-t mixtures of `SMM`/`HRSMM` and
+    `smm.scalable.StudentHSMM`, whose CRPS has no closed form."""
+    y, mean, std = (np.asarray(a, float) for a in (y, mean, std))
+    z = np.linspace(-span, span, grid_size)
+    rows = np.arange(len(y))
+    G = cdf(mean[:, None] + std[:, None] * z[None, :], rows)
+
+    def tail(t, r):
+        return cdf(mean[r, None] + std[r, None] * t, r)
+
+    zy = (y - mean) / std
+    integral = crps_on_grid(G, z, zy, tail=tail, tail_scale=np.ones(len(y)))
+    h = z[1] - z[0]
+    g = std * np.asarray(dens_y, float)
+    integral = integral - np.where(np.abs(zy) < span, h * h / 6.0 * g, 0.0)
+    return std * integral
+
+
 def quantile_on_grid(F, grid, q, tail=None, tail_scale=None, iters=100):
     """Per-row q-quantile of the CDF F [m, T] on `grid` (linear interpolation). A
     quantile beyond an end of the grid is found by bisection on `tail` (see

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "subset-mixture-model"
-version = "2.0.0"
+version = "2.0.1"
 description = "Interpretable empirical-Bayes aggregation of partition estimators for categorical regression"
 readme = "README.md"
 license = { text = "MIT" }

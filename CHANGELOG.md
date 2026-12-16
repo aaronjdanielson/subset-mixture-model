@@ -4,6 +4,42 @@ All notable changes to `subset-mixture-model` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); the project uses semantic
 versioning.
 
+## [2.0.1]
+
+Fixes from a review of the 2.0.0 release.
+
+### Fixed (results change)
+- **CRPS of the Student-t mixtures** (`SMM`, `HRSMM`, `smm.scalable.StudentHSMM`, and
+  `SubsetMixtureRegressor` with Student-t cells on either engine) was a plain
+  trapezoid rule across the jump of the integrand at the outcome, with errors of up
+  to about 2% for a single outcome; they largely cancel in a mean over many outcomes
+  (0.02-0.17% on the paper's benchmarks). The new `smm.scoring.crps_standardized`
+  splits the grid cell that holds the outcome, integrates the tails beyond the grid,
+  and removes the trapezoid rule's leading error; the relative error is below 5e-5
+  against closed forms and adaptive quadrature, and the two engines now agree to
+  1e-6. The docs no longer call the CRPS exact: the Student-t mixture has no
+  closed-form CRPS, and the score is computed by numerical integration of the exact
+  mixture CDF.
+- **Missing values in raw categorical columns** (`CategoryEncoder`, used by `SMM` and
+  `HRSMM`) were coded like categories unseen in training, so an unseen category at
+  prediction matched the cell of the training rows whose value was missing. A missing
+  value is now a level of its own (`<missing>`), and an unseen value matches no
+  cell. `SubsetMixtureRegressor` rejects missing values and is unaffected.
+
+### Fixed
+- `weight_draws(importance=True)` (and `laplace.sample_weights` with `post`) returned
+  `oversample * n_draws` draws when the model has a single subset; it returns
+  `n_draws`.
+- README: the examples after the scikit-learn section reused the name `model` and
+  undefined names, so eight of them failed. They now run in order, and
+  `tests/test_readme.py` runs every Python example in the README. The introduction no
+  longer describes weight uncertainty as a fourth part of the predictive variance.
+
+### Added
+- Continuous integration (GitHub Actions): tests on Linux (Python 3.9, 3.11, 3.13)
+  and macOS, and a build job that checks the distributions and runs the sdist's tests
+  against the installed wheel.
+
 ## [2.0.0]
 
 First release since 1.0.0. It adds the **Hierarchical SMM** family (parent-pooled

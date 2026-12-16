@@ -144,12 +144,14 @@ class SMM:
         if getattr(self, "sigma_eta_", None) is None:
             raise ValueError("weight draws need the Laplace approximation (laplace=True).")
         post = LogitPosterior(self._cf, self.alpha_) if importance else None
+        oversample = 4
         W, self.weight_draws_ess_ = sample_weights(
             self.eta_laplace_, self.sigma_eta_, n_draws,
-            self.seed if seed is None else seed, post=post, return_ess=True)
+            self.seed if seed is None else seed, post=post, oversample=oversample,
+            return_ess=True)
         if importance and self.weight_draws_ess_ is not None and self.weight_draws_ess_ < min_ess:
             warnings.warn(f"importance-weighted weight draws: effective sample size "
-                          f"{self.weight_draws_ess_:.0f} of {4 * n_draws} proposals is below "
+                          f"{self.weight_draws_ess_:.0f} of {oversample * n_draws} proposals is below "
                           f"{min_ess}; the draws are unreliable (use importance=False or more "
                           f"draws).", RuntimeWarning, stacklevel=2)
         return W

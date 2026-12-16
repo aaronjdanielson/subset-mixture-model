@@ -4,8 +4,10 @@ SubsetMixturePredictor: exact inference for the mixture-of-Student-t predictor.
 Given a fitted SubsetMaker (cells refit on full training data) and a learned
 weight vector pi, this exposes:
   * predict             -- predictive mean (convex combination of component means),
-  * predictive_variance -- the four-part decomposition (A, B, C[, D]),
-  * nll / crps          -- exact mixture proper scores,
+  * predictive_variance -- the mixture variance A + B + C, with the fitted-mean
+                           sensitivity D to weight uncertainty reported separately,
+  * nll                 -- exact mixture log score,
+  * crps                -- mixture CRPS by numerical integration of the exact CDF,
   * cdf / pit           -- mixture CDF and probability-integral-transform values,
   * interval            -- exact central intervals via bisection on the mixture CDF
                            (optionally inflated by Laplace weight uncertainty),
@@ -21,6 +23,7 @@ import pandas as pd
 import torch
 
 from . import cells as _cells
+from .scoring import crps_standardized
 
 
 class SubsetMixturePredictor:
@@ -128,20 +131,31 @@ class SubsetMixturePredictor:
         return self.cdf(df, y)
 
     def crps(self, df, y, grid_size: int = 512, span: float = 10.0):
-        """Mean CRPS by numerical integration of the exact mixture CDF."""
+        """Mean CRPS of the exact mixture, by numerical integration of its CDF.
+
+        The Student-t mixture has no closed-form CRPS, so the integral of
+        (F(t) - 1{t >= y})^2 is computed numerically, on the standardized scale
+        z = (t - mean) / sd (`smm.scoring.crps_on_grid`): the trapezoid rule on
+        `grid_size` points over [-span, span], with the grid cell that holds y split at
+        y, and Gauss-Legendre rules for the tails beyond the grid and for an outcome
+        outside it. The trapezoid rule's leading error, h^2/6 times the predictive density
+        at y (Euler-Maclaurin, from the kink of the integrand at y), is subtracted. Against
+        closed forms and adaptive quadrature the relative error is below 5e-5 at any
+        outcome for Student-t components with 2.5 or more degrees of freedom and for
+        bimodal mixtures, and below 1e-5 for a Gaussian (tests/test_package_review.py).
+        """
         y = np.asarray(y, float)
         c = self._components(df)
-        mean = (c["tilde"] * c["loc"]).sum(axis=1)
-        std = np.sqrt(np.maximum(self._variance(c)["total"], 1e-12))
-        lo = np.minimum(mean - span * std, y - span * std)
-        hi = np.maximum(mean + span * std, y + span * std)
-        t = np.linspace(0.0, 1.0, grid_size)[None, :]
-        grid = lo[:, None] + (hi - lo)[:, None] * t
-        F = self._mix_cdf(c, grid)
-        step = (grid[:, -1] - grid[:, 0]) / (grid_size - 1)
-        integ = (F - (grid >= y[:, None]).astype(float)) ** 2
-        crps = step * (integ.sum(axis=1) - 0.5 * (integ[:, 0] + integ[:, -1]))
-        return float(crps.mean())
+        v = self._variance(c)
+        std = np.sqrt(np.maximum(v["total"], 1e-12))
+        keys = ("tilde", "loc", "scale2", "df")
+
+        def cdf(t, rows):
+            return self._mix_cdf({k: c[k][rows] for k in keys}, t)
+
+        per_row = crps_standardized(cdf, y, v["mean"], std, np.exp(self._mix_logpdf(c, y)),
+                                    grid_size=grid_size, span=span)
+        return float(per_row.mean())
 
     # ------------------------------------------------------------------ #
     def _interval_from_c(self, c, level, span, sigma_pi, include_weight_uncertainty):

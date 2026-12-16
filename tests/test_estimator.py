@@ -70,7 +70,7 @@ def test_pattern_engine_matches_lattice(data, fitted):
     assert (fitted.engine_, p.engine_) == ("lattice", "pattern")
     assert np.allclose(p.predict(Xt), fitted.predict(Xt), atol=1e-5)
     assert p.score(Xt, yt) == pytest.approx(fitted.score(Xt, yt), abs=1e-5)
-    assert p.crps(Xt, yt) == pytest.approx(fitted.crps(Xt, yt), rel=1e-4)
+    assert p.crps(Xt, yt) == pytest.approx(fitted.crps(Xt, yt), rel=1e-5)
 
 
 def test_kernel_cells_reproduce_kernel_smm(data):

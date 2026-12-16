@@ -10,6 +10,9 @@ Student-t cells for comparison. The H-SMM-K predictive distribution is
 
 so the forecast is decomposed into contributions of training games, grouped by the
 features each game shares with the input, and the share r(x) of the Student-t root.
+The home team's training games are also split at the change in its recorded sellout
+attendance (the features record no season), and both panels of the figure are colored
+by that period.
 The predictive mean is sum_i A_i(x) y_i with A_i = a_i + r / n (root located at the
 training mean). Also summarizes the decomposition over every held-out game.
 
@@ -20,6 +23,8 @@ games (ESS = 1 / sum_i A_i^2); ties broken by test-row order.
 
 Writes
   results/figures/hsmm_worked_example.(pdf|png)
+  results/figures/hsmm_friday_lattice.(pdf|png)  (Figure fig:lattice: the recursion over
+      home team, visitor and weekday, drawn from the fit by draw_lattice)
   results/tables/hsmm_worked_example_groups.csv
   results/tables/hsmm_provenance_summary.csv
   paper/generated/hsmm_example.tex     (LaTeX macros used by the paper text)
@@ -50,6 +55,7 @@ SHORT = {"home_team": "home team", "visitor_team": "visitor", "arena_name": "are
 INK, MUTED, GRID, OTHER = "#1f1f1f", "#6b6b6b", "#e6e6e6", "#c4c4c4"
 SERIES = ["#257de0", "#f47230", "#00b894"]     # validated categorical slots 1-3
 ROOTC = "#f2a600"                              # slot 4: the Student-t root
+TEXTWIDTH_IN = 372 / 72.27                     # \textwidth of sn-jnl (372 pt) in inches
 
 
 def raw_split(name, split):
@@ -150,6 +156,25 @@ def main():
     t_lo, t_hi = tc.interval(row, level=0.95)
     t_mean = float(tc.predict(row)[0])
 
+    # --- parent pooling of the home-visitor cell (Figure fig:parent-pooling) ---- #
+    st_q = kh._pattern_stats(kh._codes(row), None, [])
+    rec_q = kh._recursion(st_q, kh.h_, kh.gamma_)
+    bit = {c: 1 << d for d, c in enumerate(cat)}
+    cell = bit["home_team"] | bit["visitor_team"]
+    par, w_par = rec_q["omega"][cell]
+    p_home, p_vis = cell ^ bit["visitor_team"], cell ^ bit["home_team"]
+    w_of = {p: float(w_par[0, j]) for j, p in enumerate(par)}
+    N_q, SY_q = st_q["N"][0], st_q["SY"][0]
+    M_q = rec_q["M"][0]
+    lam_u = float(rec_q["lam"][0, cell])
+    mbar_u = w_of[p_home] * M_q[p_home] + w_of[p_vis] * M_q[p_vis]
+    pair_y = tr[(tr.home_team == row.home_team.iloc[0]) &
+                (tr.visitor_team == row.visitor_team.iloc[0])][tgt]
+    assert N_q[cell] == len(pair_y) and abs(SY_q[cell] / N_q[cell] - pair_y.mean()) < 1e-6
+    assert abs(lam_u - kh.kappa1 * np.exp(kh.gamma_) / (N_q[cell] + kh.kappa1 * np.exp(kh.gamma_))) < 1e-12
+    assert abs((1 - lam_u) * SY_q[cell] / N_q[cell] + lam_u * mbar_u - M_q[cell]) < 1e-6 * M_q[cell]
+    sd_of = lambda p: float(np.sqrt(rec_q["E2"][0, p] - M_q[p] ** 2))
+
     # --- groups of training games by shared features -------------------------- #
     pat = codes_all[i]
     feats = [tuple(c for d, c in enumerate(cat) if p & (1 << d)) for p in range(1 << kh.D_)]
@@ -168,12 +193,42 @@ def main():
         ROOT / "results" / "tables" / "hsmm_worked_example_groups.csv", index=False)
     prev = tr[(tr.home_team == row.home_team.iloc[0]) & (tr.visitor_team == row.visitor_team.iloc[0])]
 
+    # --- recorded-sellout periods of the home team ----------------------------- #
+    # The home team's two most frequent training attendances are sellout records
+    # of two periods (the features record no season). Training games of the home
+    # team are split at the change; the split uses training dates only.
+    assert len(raw_tr) == n and (raw_tr[tgt].to_numpy(float) == y_tr).all()
+    home_mask = (tr.home_team == row.home_team.iloc[0]).to_numpy()
+    home_att = tr[home_mask][tgt].value_counts()
+    dates = pd.to_datetime(raw_tr["date_game"]).to_numpy()
+    (v_old, d_old), (v_new, d_new) = sorted(
+        [(v, dates[home_mask & (y_tr == v)]) for v in home_att.index[:2]], key=lambda t: t[1].min())
+    last_old, first_new = pd.Timestamp(d_old.max()), pd.Timestamp(d_new.min())
+    assert last_old < first_new, "the two most frequent home attendances overlap in time"
+    between_home = home_mask & (dates > d_old.max()) & (dates < d_new.min())
+    assert not between_home.any(), "home games between the last old and first new sellout record"
+    later = pd.concat([raw_split(name, "val"), raw_te])
+    later = later[later.home_team_name == g["home_team_name"]]
+    assert (later[tgt] != v_old).all(), "old sellout figure recurs after the change"
+    eras = {"pre": home_mask & (dates <= d_old.max()), "post": home_mask & (dates >= d_new.min()),
+            "other": ~home_mask}
+    era_share = {k: float(a[m].sum()) for k, m in eras.items()}
+    era_pull = {k: float(np.sum(a[m] * (y_tr[m] - v_new))) for k, m in eras.items()}
+    assert abs(sum(era_pull.values()) + r * (loc0[0] - v_new) - (mean_k - v_new)) < 1e-6 * mean_k
+    short = g["home_team_name"]
+    fmt_day = lambda d: d.strftime("%b. %-d, %Y").replace("May.", "May")
+    era_lab = {"pre": f"{short} home games\nthrough {fmt_day(last_old)}",
+               "post": f"{short} home games\nfrom {fmt_day(first_new)}",
+               "other": "games of other home teams"}
+    era_col = {"pre": SERIES[0], "post": SERIES[1], "other": OTHER}
+
     # --- figure --------------------------------------------------------------- #
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     plt.rcParams.update({"font.size": 8.5, "axes.edgecolor": MUTED, "axes.labelcolor": INK,
-                         "xtick.color": MUTED, "ytick.color": INK, "font.family": "serif"})
+                         "xtick.color": MUTED, "ytick.color": INK, "font.family": "serif",
+                         "mathtext.fontset": "dejavuserif"})
     fig = plt.figure(figsize=(6.6, 5.8))
     ax1 = fig.add_axes([0.09, 0.62, 0.88, 0.32])
     ax2 = fig.add_axes([0.385, 0.08, 0.47, 0.42])
@@ -182,12 +237,9 @@ def main():
     K = norm.pdf((grid[:, None] - y_tr[None, :]) / kh.h_) / kh.h_     # grid x n
     top = groups.head(3)
     layers, labs, cols = [], [], []
-    rest_mask = np.ones(n, bool)
-    for j, rr_ in enumerate(top.itertuples()):
-        mask = pat == rr_.pattern
-        rest_mask &= ~mask
-        layers.append(K[:, mask] @ a[mask]); labs.append(rr_.label); cols.append(SERIES[j])
-    layers.append(K[:, rest_mask] @ a[rest_mask]); labs.append("all other training games"); cols.append(OTHER)
+    for k, m in eras.items():
+        layers.append(K[:, m] @ a[m]); labs.append(f"{era_lab[k]} ({fmt_share(era_share[k])})")
+        cols.append(era_col[k])
     root_d = r * student_t.pdf(grid, nu0, loc0[0], np.sqrt(sc20[0]))
     layers.append(root_d); labs.append(f"Student-$t$ root ({fmt_share(r)})"); cols.append(ROOTC)
     scale = 1e4
@@ -209,7 +261,8 @@ def main():
     ax1.set_xlabel("Attendance (fans)"); ax1.set_ylabel("Density ($\\times 10^{-4}$)")
     ax1.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v/1000:.0f}k"))
     ax1.legend(frameon=False, fontsize=6.6, loc="upper left", ncol=1)
-    ax1.set_title("(a) Predictive distribution of H-SMM-K, by source", fontsize=9, loc="left", color=INK)
+    ax1.set_title("(a) Predictive distribution of H-SMM-K, by period of the training games",
+                  fontsize=9, loc="left", color=INK)
 
     t7 = groups.head(7)
     rest = groups.iloc[7:]
@@ -217,11 +270,24 @@ def main():
     contrib = list(t7.contribution) + [rest.contribution.sum(), r * (loc0[0] - ybar)]
     weight = list(t7.weight) + [rest.weight.sum(), r]
     nrows = [f"{x:,}" for x in t7.rows] + [f"{int(rest.rows.sum()):,}", "--"]
-    bcols = SERIES + [OTHER] * (len(t7) - 3) + [OTHER, ROOTC]
     ypos = np.arange(len(labels))[::-1]
-    ax2.barh(ypos, contrib, color=bcols, height=0.62)
+    # each group's contribution split by period; positive parts stack rightwards from 0,
+    # negative parts leftwards (segments sum to the group's contribution)
+    members = [pat == p for p in t7.pattern] + [~np.isin(pat, t7.pattern.to_numpy())]
+    seg = np.array([[np.sum(a[mem & m] * (y_tr[mem & m] - ybar)) for m in eras.values()]
+                    for mem in members])                             # groups x periods
+    assert np.allclose(seg.sum(1), contrib[:-1])
+    seg_ends = []
+    for yy, row_c in zip(ypos[:-1], seg):
+        pos = neg = 0.0
+        for k, c in zip(eras, row_c):
+            ax2.barh(yy, abs(c), left=pos if c >= 0 else neg + c, color=era_col[k],
+                     height=0.62, edgecolor="white", linewidth=0.6)
+            pos, neg = (pos + c, neg) if c >= 0 else (pos, neg + c)
+        seg_ends += [pos, neg]
+    ax2.barh(ypos[-1], contrib[-1], color=ROOTC, height=0.62)
     ax2.axvline(0, color=MUTED, lw=0.8)
-    span = max(abs(min(contrib)), abs(max(contrib)), 1.0)
+    span = max(abs(min(seg_ends + contrib)), abs(max(seg_ends + contrib)), 1.0)
     ax2.set_xlim(-1.12 * span, 1.12 * span)
     ax2.text(1.02, ypos.max() + 0.8, "weight · games", transform=ax2.get_yaxis_transform(),
              fontsize=6.8, color=MUTED, va="center")
@@ -274,7 +340,53 @@ def main():
         "PopRootGlobhi": f"{100 * P.root_glob.quantile(.75):.1f}",
         "PopShareGeFour": f"{100 * P.share_ge4.median():.0f}",
     }
-    home_att = tr[tr.home_team == row.home_team.iloc[0]][tgt].value_counts()
+    mac.update({"ExCellN": str(int(N_q[cell])), "ExCellMean": fmt_int(SY_q[cell] / N_q[cell]),
+                "ExLambda": f"{lam_u:.3f}", "ExLambdaPct": f"{100 * lam_u:.1f}",
+                "ExOneMinusLambdaPct": f"{100 * (1 - lam_u):.1f}",
+                "ExHomeN": fmt_int(N_q[p_home]), "ExHomeLoc": fmt_int(M_q[p_home]),
+                "ExHomeSD": fmt_int(sd_of(p_home)), "ExHomeOmega": f"{w_of[p_home]:.2f}",
+                "ExVisN": fmt_int(N_q[p_vis]), "ExVisLoc": fmt_int(M_q[p_vis]),
+                "ExVisSD": fmt_int(sd_of(p_vis)), "ExVisOmega": f"{w_of[p_vis]:.2f}",
+                "ExPooledLoc": fmt_int(mbar_u), "ExCellLoc": fmt_int(M_q[cell]),
+                "ExRootLoc": fmt_int(M_q[0]), "ExRootSD": fmt_int(sd_of(0))})
+    # lattice over home team (H), visitor (V) and weekday (F) for Figure fig:lattice;
+    # a cell's parents drop one of its own features, so these 8 cells are the full
+    # pooling path of the three-feature cell. Numbers use {,} so they work in math mode.
+    assert int(row.day_of_week.iloc[0]) == FRIDAY
+    lat = {"H": bit["home_team"], "V": bit["visitor_team"], "F": bit["day_of_week"]}
+    lat.update({"HV": lat["H"] | lat["V"], "HF": lat["H"] | lat["F"], "VF": lat["V"] | lat["F"]})
+    lat["HVF"] = lat["HV"] | lat["F"]
+    inv = {v: k for k, v in lat.items()}
+    num = lambda x: fmt_int(x).replace(",", "{,}")
+    lam_pct = lambda x: f"{100 * x:.2f}" if 100 * x < 1 else f"{100 * x:.1f}"
+    for k, m_ in lat.items():
+        mac.update({f"Lat{k}n": num(N_q[m_]), f"Lat{k}lam": lam_pct(rec_q["lam"][0, m_]),
+                    f"Lat{k}m": num(M_q[m_])})
+    for child in ("HV", "HF", "VF", "HVF"):
+        ps, w_ = rec_q["omega"][lat[child]]
+        assert {inv[p] for p in ps} == {child.replace(c, "") for c in child}
+        for j, p in enumerate(ps):
+            mac[f"LatW{inv[p]}to{child}"] = f"{100 * w_[0, j]:.1f}"
+    hvf = lat["HVF"]
+    ps, w_ = rec_q["omega"][hvf]
+    pbar = sum(w_[0, j] * M_q[p] for j, p in enumerate(ps))
+    lam3 = float(rec_q["lam"][0, hvf])
+    assert abs((1 - lam3) * SY_q[hvf] / N_q[hvf] + lam3 * pbar - M_q[hvf]) < 1e-6 * M_q[hvf]
+    mac.update({"LatRootn": num(N_q[0]), "LatRootm": num(M_q[0]),
+                "LatHVFybar": f"{SY_q[hvf] / N_q[hvf]:,.1f}".replace(",", "{,}"),
+                "LatHVFown": f"{1 - lam3:.3f}", "LatHVFfrac": f"{lam3:.3f}", "LatHVFpar": num(pbar),
+                "ExHomeShort": g["home_team_name"].split()[-1],
+                "ExVisShort": g["visitor_team_name"].split()[-1]})
+    pct = lambda x: f"{100 * x:.0f}"
+    mac.update({"ExOldSellout": fmt_int(v_old), "ExNewSellout": fmt_int(v_new),
+                "ExOldLast": last_old.strftime("%B %-d, %Y"),
+                "ExNewFirst": first_new.strftime("%B %-d, %Y"),
+                "ExPreGames": str(int(eras["pre"].sum())), "ExPostGames": str(int(eras["post"].sum())),
+                "ExPreShare": pct(era_share["pre"]), "ExPostShare": pct(era_share["post"]),
+                "ExOtherShare": pct(era_share["other"]),
+                "ExGap": fmt_int(abs(mean_k - v_new)), "ExPrePull": fmt_int(abs(era_pull["pre"])),
+                "ExPostPull": fmt_int(abs(era_pull["post"])),
+                "ExOtherPull": fmt_int(abs(era_pull["other"]))})
     mac.update({"ExHomeGames": str(int(home_att.sum())),
                 "ExModeA": fmt_int(home_att.index[0]), "ExModeAn": str(int(home_att.iloc[0])),
                 "ExModeB": fmt_int(home_att.index[1]), "ExModeBn": str(int(home_att.iloc[1])),
@@ -298,6 +410,164 @@ def main():
     for k, v in mac.items():
         print(f"  {k} = {v}")
     print(groups.drop(columns="pattern").head(10).round(3).to_string())
+
+    # --- Figure fig:lattice: the recursion over home team, visitor and weekday --- #
+    home_s, vis_s, day_s = mac["ExHomeShort"], mac["ExVisShort"], mac["ExWeekday"]
+    nodes = {}
+    for k, m_ in lat.items():
+        ps, w_ = rec_q["omega"][m_]                  # one-feature cells: the root (mask 0)
+        nodes[k] = dict(order=len(k), label=cell_phrase(k, home_s, vis_s, day_s),
+                        n=int(N_q[m_]), lam=float(rec_q["lam"][0, m_]), m=float(M_q[m_]),
+                        parents=[(inv.get(p, "root"), float(w_[0, j])) for j, p in enumerate(ps)])
+    for k, v in nodes.items():                       # the parents are the drop-one cells
+        assert {p for p, _ in v["parents"]} == ({k.replace(c, "") for c in k} if len(k) > 1
+                                                  else {"root"})
+        assert abs(sum(w for _, w in v["parents"]) - 1) < 1e-9
+    draw_lattice(nodes, dict(n=int(N_q[0]), m=float(M_q[0])), ["H", "F", "V"],
+                 dict(lam=lam3, n=int(N_q[hvf]), ybar=SY_q[hvf] / N_q[hvf], pbar=pbar, m=M_q[hvf]),
+                 "hsmm_friday_lattice")
+
+
+def cell_phrase(feats, home, vis, day):
+    """Plain-language name of the cell of the example game over `feats` (a subset of
+    {"H", "V", "F"}: home team, visitor, weekday)."""
+    H, V, F = ("H" in feats), ("V" in feats), ("F" in feats)
+    if H and V:
+        base = f"{vis} at {home}"
+    elif H:
+        base = f"{home} at home"
+    elif V:
+        base = f"{vis} away" if F else f"{vis} on the road"
+    else:
+        return f"All {day} games"
+    if F:
+        return f"{base} on {day}s"
+    return base + (", any day" if H and V else "")
+
+
+def draw_lattice(nodes, root, first_row, decomposition, stem):
+    """Figure fig:lattice, drawn from the fitted recursion.
+
+    nodes: key -> dict(order, label, n, lam, m, parents=[(parent key or "root", omega)]).
+    Rows are the orders. The first row is in the order `first_row`; every later cell is
+    placed by the barycenter of its parents (the usual layered-drawing heuristic), and
+    each row is spread across the width. One arrow per parent-child pair, labelled by
+    the parent weight omega, with line width proportional to omega."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+    from matplotlib.path import Path
+    import matplotlib.patheffects as pe
+
+    W, Hfig = TEXTWIDTH_IN, 4.08                     # drawn at print size: no scaling in LaTeX
+    bw, bh, gap = 1.62, 0.44, 0.22                   # box size, anchor spacing (inches)
+    row_y = {0: 0.18, 1: 0.84, 2: 1.86, 3: 2.88}     # box centres, measured down from the top
+    fig = plt.figure(figsize=(W, Hfig))
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, W); ax.set_ylim(Hfig, 0); ax.axis("off")
+
+    # --- layout ------------------------------------------------------------------ #
+    pos = {"root": (W / 2, row_y[0])}
+    for k in sorted({v["order"] for v in nodes.values()}):
+        row = [key for key in nodes if nodes[key]["order"] == k]
+        if k == 1:
+            row = sorted(row, key=first_row.index)
+        else:
+            row = sorted(row, key=lambda key: np.mean([pos[p][0] for p, _ in nodes[key]["parents"]]))
+        for j, key in enumerate(row):
+            pos[key] = (W * (j + 0.5) / len(row), row_y[k])
+
+    # --- edges ------------------------------------------------------------------- #
+    edges = [(p, key, w) for key, v in nodes.items() for p, w in v["parents"]]
+    out_x, in_x = {}, {}
+    for p in pos:                                    # spread anchors along box edges,
+        es = sorted([e for e in edges if e[0] == p], key=lambda e: pos[e[1]][0])
+        for j, e in enumerate(es):                   # in the order of the other ends
+            out_x[e] = pos[p][0] + (j - (len(es) - 1) / 2) * (0.5 if p == "root" else gap)
+    for c in nodes:
+        es = sorted([e for e in edges if e[1] == c], key=lambda e: pos[e[0]][0])
+        for j, e in enumerate(es):
+            in_x[e] = pos[c][0] + (j - (len(es) - 1) / 2) * gap
+    root_h = 0.24
+    for e in edges:
+        p, c, w = e
+        x0, y0 = out_x[e], pos[p][1] + (root_h if p == "root" else bh) / 2
+        x1, y1 = in_x[e], pos[c][1] - bh / 2 - 0.02
+        dy = y1 - y0
+        verts = [(x0, y0), (x0, y0 + 0.5 * dy), (x1, y1 - 0.5 * dy), (x1, y1)]
+        lw = 0.4 + 1.5 * w
+        arrow = FancyArrowPatch(path=Path(verts, [Path.MOVETO] + [Path.CURVE4] * 3),
+                                arrowstyle="-|>", mutation_scale=6, lw=lw, color=MUTED,
+                                zorder=1, shrinkA=0, shrinkB=0)
+        arrow.set_path_effects([pe.withStroke(linewidth=lw + 2.2, foreground="white")])
+        ax.add_patch(arrow)
+        if p != "root":                              # the root is the only parent of its children
+            t = 0.70                                 # label near the child, away from crossings
+            b = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t ** 2, t ** 3]
+            lx, ly = (sum(bi * v[i] for bi, v in zip(b, verts)) for i in (0, 1))
+            ax.text(lx, ly, f"{100 * w:.1f}%", ha="center", va="center", fontsize=6.5, color=INK,
+                    zorder=3, bbox=dict(facecolor="white", edgecolor="none", pad=0.8))
+
+    # --- boxes ------------------------------------------------------------------- #
+    x, y = pos["root"]
+    ax.add_patch(FancyBboxPatch((x - 1.25, y - root_h / 2), 2.5, root_h, zorder=2,
+                                boxstyle="round,pad=0,rounding_size=0.05",
+                                facecolor="#f4f4f4", edgecolor=OTHER, lw=0.6))
+    ax.text(x, y, f"All {root['n']:,} training games    $m_0$ = {root['m']:,.0f}",
+            ha="center", va="center", fontsize=7.2, color=INK, zorder=3)
+    target = max(nodes, key=lambda key: nodes[key]["order"])
+    for key, v in nodes.items():
+        x, y = pos[key]
+        ax.add_patch(FancyBboxPatch((x - bw / 2, y - bh / 2), bw, bh, zorder=2,
+                                    boxstyle="round,pad=0,rounding_size=0.05",
+                                    facecolor="#f4f4f4" if key != target else "white",
+                                    edgecolor=INK if key == target else OTHER,
+                                    lw=1.1 if key == target else 0.6))
+        lam = 100 * v["lam"]
+        lam_s = f"{lam:.2f}" if lam < 1 else f"{lam:.1f}"
+        ax.text(x, y - 0.125, v["label"], ha="center", va="center", fontsize=7.2,
+                fontweight="bold", color=INK, zorder=3)
+        ax.text(x, y + 0.015, f"$n$ = {v['n']:,}      $\\lambda$ = {lam_s}%", ha="center",
+                va="center", fontsize=6.8, color=INK, zorder=3)
+        ax.text(x, y + 0.135, f"$m$ = {v['m']:,.0f}", ha="center", va="center", fontsize=6.8,
+                color=INK, zorder=3)
+
+    # --- the bottom cell's location, as own games plus pooled parents ------------- #
+    d = decomposition
+    parts = [("$m$", None), ("=", None),
+             (f"{1 - d['lam']:.3f} × {d['ybar']:,.1f}", f"its own {d['n']} games"), ("+", None),
+             (f"{d['lam']:.3f} × {d['pbar']:,.0f}", "pooled parent location"), ("=", None),
+             (f"{d['m']:,.0f}", None)]
+    sep = 0.07                                       # space between the pieces (inches)
+    fig.canvas.draw()
+    rend = fig.canvas.get_renderer()
+    inv = ax.transData.inverted()
+    texts = [ax.text(0, 0, s, fontsize=7.8, color=INK, va="baseline") for s, _ in parts]
+    widths = []
+    for t_ in texts:
+        bb = t_.get_window_extent(rend)
+        widths.append(inv.transform((bb.x1, 0))[0] - inv.transform((bb.x0, 0))[0])
+    xc = pos[target][0] - (sum(widths) + sep * (len(parts) - 1)) / 2
+    yb = pos[target][1] + bh / 2 + 0.30
+    for (s, under), t_, w_ in zip(parts, texts, widths):
+        t_.set_position((xc, yb))
+        if under:
+            ax.plot([xc + 0.02, xc + w_ - 0.02], [yb + 0.06] * 2, color=MUTED, lw=0.5)
+            ax.text(xc + w_ / 2, yb + 0.16, under, ha="center", va="center", fontsize=6.4,
+                    color=MUTED)
+        xc += w_ + sep
+
+    ax.plot([0.03, W - 0.03], [Hfig - 0.34] * 2, color=GRID, lw=0.5)
+    for yk, key_text in ((Hfig - 0.22, "$n$  training games      $m$  cell location      "
+                          "$\\lambda$  share of the location borrowed from the parents"),
+                         (Hfig - 0.09, "$\\omega$  parent weight (arrow width proportional "
+                          "to $\\omega$)")):
+        ax.text(W / 2, yk, key_text, ha="center", va="center", fontsize=6.4, color=MUTED)
+    for ext in ("pdf", "png"):
+        fig.savefig(ROOT / "results" / "figures" / f"{stem}.{ext}", dpi=200)
+    plt.close(fig)
+    print(f"wrote results/figures/{stem}.pdf")
 
 
 if __name__ == "__main__":

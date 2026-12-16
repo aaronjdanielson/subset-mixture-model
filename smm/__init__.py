@@ -50,7 +50,7 @@ from .estimator import SubsetMixtureRegressor, predictive_scorer
 # EXPERIMENTAL and live in their own module:
 #     from smm.scalable import StudentHSMM, KernelHSMM
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 # Universe-Discovery SMM is EXPERIMENTAL and deactivated from the public API.
 # A synthetic evaluation (paper/legacy/universe_discovery_smm.tex, Sec. "Empirical

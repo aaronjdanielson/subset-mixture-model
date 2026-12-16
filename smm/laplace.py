@@ -210,11 +210,13 @@ def sample_weights(eta_hat, cov_eta, n_draws=2000, seed=0, post: "LogitPosterior
         np.zeros(0), np.zeros((0, 0)))
     L = Q @ (V * np.sqrt(np.clip(w, 0.0, None)))          # [S, S-1]
     rng = np.random.default_rng(seed)
-    n_prop = n_draws * (oversample if post is not None else 1)
+    # with one subset the weight is 1 with certainty: there is nothing to reweight
+    reweight = post is not None and S > 1
+    n_prop = n_draws * (oversample if reweight else 1)
     Z = rng.standard_normal((n_prop, L.shape[1]))
     E = eta[None, :] + Z @ L.T
     ess = None
-    if post is not None and S > 1:
+    if reweight:
         lw = np.concatenate([post.log_density(E[a:a + 256]) for a in range(0, n_prop, 256)])
         lw = lw + 0.5 * (Z ** 2).sum(axis=1)               # minus log N(eta), up to a constant
         lw -= lw.max()

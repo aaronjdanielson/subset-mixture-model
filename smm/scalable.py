@@ -53,8 +53,8 @@ from scipy.stats import norm, t as student_t
 from . import cells as C
 from .crossfit import make_folds
 from .model import SubsetWeightsModel, order_aware_alpha
-from .scoring import (crps_on_grid, interval_prob_std, kernel_root_tail, log_score_terms,
-                      outcome_free_grid, quantile_on_grid)
+from .scoring import (crps_on_grid, crps_standardized, interval_prob_std, kernel_root_tail,
+                      log_score_terms, outcome_free_grid, quantile_on_grid)
 
 __all__ = ["StudentHSMM", "KernelHSMM", "Lattice", "Pairs", "superset_sum", "subset_sum"]
 
@@ -880,13 +880,12 @@ class StudentHSMM:
         def one(sl):
             cs = {k: cp[k][sl] for k in ("loc", "scale2", "df", "tilde")}
             m_, s_, yb = mean[sl], std[sl], y[sl]
-            lo = np.minimum(m_ - span * s_, yb - span * s_)
-            hi = np.maximum(m_ + span * s_, yb + span * s_)
-            grid = lo[:, None] + (hi - lo)[:, None] * np.linspace(0.0, 1.0, grid_size)[None, :]
-            F = self._mix_cdf(cs, grid[:, None, :])
-            step = (grid[:, -1] - grid[:, 0]) / (grid_size - 1)
-            integ = (F - (grid >= yb[:, None]).astype(float)) ** 2
-            crps[sl] = step * (integ.sum(axis=1) - 0.5 * (integ[:, 0] + integ[:, -1]))
+
+            def cdf(t, rows):
+                return self._mix_cdf({k: v[rows] for k, v in cs.items()}, t[:, None, :])
+
+            crps[sl] = crps_standardized(cdf, yb, m_, s_, np.exp(self._mix_logpdf(cs, yb)),
+                                         grid_size=grid_size, span=span)
             for q, dst in ((0.025, lo_q), (0.975, hi_q)):
                 a, b = m_ - ispan * s_, m_ + ispan * s_
                 for _ in range(iters):
