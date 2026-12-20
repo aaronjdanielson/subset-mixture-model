@@ -54,6 +54,9 @@ DATA = ROOT / "data" / "large"
 OUT = ROOT / "results" / "tables" / "hsmm_large"
 SEEDS = [42, 7, 13, 99, 2024]
 ROWS = 4000
+# CRPS grid points for kernel cells. With the small bandwidths selected on SGEMM, the default
+# 2,048 points overstate the CRPS by up to 0.5%; 16,384 bring that below 0.01%.
+CRPS_GRID = {"sgemm": 16384, "black_friday": 2048}
 URLS = {"sgemm": "https://data.openml.org/datasets/0004/44961/dataset_44961.pq",
         "black_friday": "https://data.openml.org/datasets/0004/41540/dataset_41540.pq"}
 NAMES = {"sgemm": "SGEMM", "black_friday": "Black Friday"}
@@ -126,7 +129,7 @@ def job(name, seed, group, threads):
         m = SH.KernelHSMM(cats, "y", seed=seed, fit_rows=ROWS, val_rows=ROWS, exact=False,
                           G=4096, weight_dtype=torch.float32, h_dtype=np.float32,
                           hierarchical=(group == "kernel"), threads=threads).fit(tr, va)
-        res, _ = m.score(te, bins=bins)
+        res, _ = m.score(te, bins=bins, T=CRPS_GRID[name])
         res.update(gamma=m.gamma_, h_mult=m.h_mult_, fit_seconds=m.fit_seconds_,
                    score_seconds=m.score_seconds_)
         out = {"H-SMM-K" if group == "kernel" else "SMM-K": res}

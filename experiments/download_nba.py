@@ -14,6 +14,9 @@ Data: NBA.com. The NBA's terms of use (https://www.nba.com/termsofuse) restrict 
 statistics to news reporting and private, non-commercial use, with attribution, so this
 repository distributes the script and not the data.
 
+The API reports 0 for some games whose attendance it lacks. Only the Toronto Raptors played
+without spectators (NO_CROWD); any other 0 is left blank, and the benchmark drops the game.
+
 Splits (as in the paper): games played from October to April, seasons named by their
 final year, 2021 left out (restricted attendance); train 2015-2020 and 2022, validation
 2023, test 2024 and 2025 up to LAST_DATE, the day on which the paper's data end.
@@ -43,6 +46,7 @@ HEADERS = {
 }
 SEASONS = [2015, 2016, 2017, 2018, 2019, 2020, 2022, 2023, 2024, 2025]
 LAST_DATE = "2025-03-20"
+NO_CROWD = ("Toronto Raptors", "2021-12-31", "2022-02-12")     # home games without spectators
 GAME_TYPES = "2456"          # third digit of the game id: regular, playoffs, play-in, cup final
 MONTHS = [10, 11, 12, 1, 2, 3, 4]
 # The paper's data took arena names from Basketball-Reference, which dates some changes of
@@ -146,6 +150,9 @@ def download(out, pause=0.5):
     games = pd.concat([schedule(s, raw, pause) for s in SEASONS], ignore_index=True)
     print(f"{len(games)} games in {len(SEASONS)} seasons", flush=True)
     games["attendance"] = games.game_id.map(attendance(list(games.game_id), raw, pause))
+    home, first, last = NO_CROWD
+    no_crowd = (games.home_team_name == home) & games.date_game.between(first, last)
+    games.loc[(games.attendance == 0) & ~no_crowd, "attendance"] = None
     teams = {t: i for i, t in enumerate(sorted(games.home_team_name.unique()))}
     games["home_team"] = games.home_team_name.map(teams)
     games["visitor_team"] = games.visitor_team_name.map(teams)
