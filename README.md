@@ -373,6 +373,58 @@ alternative to gradient-boosted trees in that regime, not a general replacement.
 
 ---
 
+## Reproducing the paper
+
+```bash
+git clone https://github.com/aaronjdanielson/subset-mixture-model
+cd subset-mixture-model
+pip install -e ".[experiments]"
+```
+
+**Data.** One command downloads every public dataset, builds the splits, and compares
+each file with the SHA-256 checksum of the one used in the paper:
+
+```bash
+python experiments/download_data.py        # nine datasets, under a minute
+python experiments/download_data.py nba    # NBA attendance, two to three hours
+```
+
+NBA attendance comes from the NBA's statistics interface, one request per game. The
+download can be stopped and started again. The paper used the same games compiled from
+Basketball-Reference, so a few attendance figures can differ between the sources. The
+NBA's [terms of use](https://www.nba.com/termsofuse) limit its statistics to news
+reporting and private, non-commercial use, with attribution to NBA.com, so the data
+are not redistributed here.
+
+**Main benchmarks** (six datasets, ten seeds), in this order:
+
+```bash
+python experiments/hsmm_benchmarks.py run        # H-SMM, SMM, and the baselines
+python experiments/hsmm_benchmarks.py combine
+python experiments/kernel_cells_bench.py run     # H-SMM-K, SMM-K, kernel estimator (LS-CV)
+python experiments/kernel_cells_bench.py merge
+python experiments/liracine_crps_bench.py run    # kernel estimator, CRPS-tuned
+python experiments/liracine_crps_bench.py merge
+python experiments/hsmm_tables.py                # tables and the numbers in the text
+```
+
+Scores are written to `results_manifest/hsmm_benchmarks.parquet`, one row per dataset,
+method, and seed, and the LaTeX tables to `paper/tables/`.
+
+**Other results.** Each script documents its steps at the top of the file.
+
+| Result | Script in `experiments/` |
+|---|---|
+| Worked NBA example (Figures 1 and 2) | `hsmm_worked_example.py` |
+| Gains by training support | `hsmm_support.py` |
+| Calibration | `hsmm_calibration.py` |
+| Continuous predictor (Diamonds with carat) | `hsmm_mixed.py` |
+| Fourteen-feature Ames Housing | `hsmm_hd.py` |
+| Large data (SGEMM, Black Friday) | `hsmm_large.py` |
+| Risk simulation | `hsmm_risk_sim.py` |
+
+---
+
 ## Citation
 
 ```bibtex

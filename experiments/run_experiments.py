@@ -89,7 +89,7 @@ def main(only=None):
         if only and name != only:
             continue
         if not D.available(name):
-            print(f"skip {name}: data not found (run data/download_datasets.py)")
+            print(f"skip {name}: data not found (run experiments/download_data.py)")
             continue
         print(f"=== {name} ===", flush=True)
         mrows, wrows, drows, orows = run_dataset(name)

@@ -105,6 +105,8 @@ def schedule(season, raw, pause):
     games = pd.DataFrame(rows).drop_duplicates("game_id")
     tip = pd.to_datetime(games.pop("tipoff").str.rstrip("Z"))         # Eastern time
     games["date_game"] = tip.dt.strftime("%Y-%m-%d")
+    games["game_start_time"] = [f"{(t.hour - 1) % 12 + 1}:{t:%M}{'p' if t.hour >= 12 else 'a'}"
+                                for t in tip]                        # "8:00p"
     games["start_hour"], games["day_of_week"] = tip.dt.hour, tip.dt.dayofweek
     games["month"], games["year"] = tip.dt.month, tip.dt.year
     # the year test drops the games of October 2020, which ended the 2019-20 season
@@ -134,20 +136,16 @@ def attendance(game_ids, raw, pause):
     return {g: float(done[g]) if done[g] else None for g in game_ids}
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--out", type=pathlib.Path, default=ROOT / "data" / "nba")
-    ap.add_argument("--pause", type=float, default=0.5, help="seconds before each request")
-    a = ap.parse_args()
-    files = {s: a.out / f"{s}.csv" for s in ("train", "val", "test")}
+def download(out, pause=0.5):
+    files = {s: out / f"{s}.csv" for s in ("train", "val", "test")}
     if any(p.exists() for p in files.values()):
-        raise SystemExit(f"{a.out} already holds a split; move it or choose another --out.")
-    raw = a.out / "raw"
+        raise SystemExit(f"{out} already holds a split; move it or choose another folder.")
+    raw = out / "raw"
     raw.mkdir(parents=True, exist_ok=True)
 
-    games = pd.concat([schedule(s, raw, a.pause) for s in SEASONS], ignore_index=True)
+    games = pd.concat([schedule(s, raw, pause) for s in SEASONS], ignore_index=True)
     print(f"{len(games)} games in {len(SEASONS)} seasons", flush=True)
-    games["attendance"] = games.game_id.map(attendance(list(games.game_id), raw, a.pause))
+    games["attendance"] = games.game_id.map(attendance(list(games.game_id), raw, pause))
     teams = {t: i for i, t in enumerate(sorted(games.home_team_name.unique()))}
     games["home_team"] = games.home_team_name.map(teams)
     games["visitor_team"] = games.visitor_team_name.map(teams)
@@ -160,4 +158,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--out", type=pathlib.Path, default=ROOT / "data" / "nba")
+    ap.add_argument("--pause", type=float, default=0.5, help="seconds before each request")
+    args = ap.parse_args()
+    download(args.out, args.pause)

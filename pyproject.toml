@@ -45,6 +45,9 @@ experiments = [
   "lightgbm>=4.0",
   "ngboost>=0.4",
   "mapie>=0.6",
+  "catboost>=1.2",
+  "pyarrow>=12",
+  "requests>=2.28",
 ]
 dev = [
   "pytest>=7",

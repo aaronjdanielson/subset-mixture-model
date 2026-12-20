@@ -49,7 +49,7 @@ sys.exit(1 if miss else 0)
 PYCHECK
 }
 
-stage_data()       { hr "1. datasets";                run "$PY" data/download_datasets.py; }
+stage_data()       { hr "1. datasets";                run "$PY" experiments/download_data.py; }
 stage_main()       { hr "2. main benchmark + weights"; run "$PY" experiments/run_experiments.py; }
 stage_multiseed()  { hr "3. multi-seed (9 methods)";   run "$PY" experiments/run_multiseed.py; }
 stage_mechanism()  { hr "4. mechanism baselines";      run "$PY" experiments/mechanism_baselines.py; }
