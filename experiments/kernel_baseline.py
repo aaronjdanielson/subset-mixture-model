@@ -249,6 +249,11 @@ class LiRacineCRPS(LiRacine):
     features, and K(x, x_i) = prod_{j not in P} lambda_j depends on x_i only through P.
     For each h the kernel CDF sums S_P(t) = sum_{i: pattern P} Phi((t - y_i) / h) are
     computed once per validation input, so every lambda costs O(2^D T) per input.
+
+    The objective must be evaluated in double precision: L-BFGS-B takes its gradient from
+    finite differences with steps of about 1e-8, below the resolution of float32. In
+    single precision the gradient is rounding error, the search stops short of the
+    optimum, and the selected lambda depends on the machine.
     """
 
     def fit(self, tr, va, n_select=2000):
@@ -269,11 +274,11 @@ class LiRacineCRPS(LiRacine):
         code = np.zeros((m, U), np.int64)
         for j in range(D):
             code |= (Xv[:, j, None] == uX[None, :, j]).astype(np.int64) << j
-        A = sparse.csr_matrix((np.ones(m * U, np.float32),
+        A = sparse.csr_matrix((np.ones(m * U, np.float64),
                                ((np.arange(m)[:, None] * P2 + code).ravel(),
                                 np.tile(np.arange(U), m))), shape=(m * P2, U))
-        Bu = sparse.csr_matrix((np.ones(n, np.float32), (inv, np.arange(n))), shape=(U, n))
-        Nq = np.asarray(A @ np.bincount(inv, minlength=U).astype(np.float32)).reshape(m, P2)
+        Bu = sparse.csr_matrix((np.ones(n, np.float64), (inv, np.arange(n))), shape=(U, n))
+        Nq = np.asarray(A @ np.bincount(inv, minlength=U).astype(np.float64)).reshape(m, P2)
         bits = np.array([[(P >> j) & 1 for j in range(D)] for P in range(P2)], bool)
 
         def wP(lam):
@@ -283,14 +288,14 @@ class LiRacineCRPS(LiRacine):
         hs = h0 * self.h_mult
         t = np.linspace(min(y.min(), yv.min()) - 4 * hs.max(),
                         max(y.max(), yv.max()) + 4 * hs.max(), self.T)
-        step = (t[None, :] >= yv[:, None]).astype(np.float32)
+        step = (t[None, :] >= yv[:, None]).astype(np.float64)
         res, lam_prev = [], self.lam_.copy()
         for h in hs:
-            Phi = norm.cdf((t[None, :] - y[:, None]) / h).astype(np.float32)
+            Phi = norm.cdf((t[None, :] - y[:, None]) / h).astype(np.float64)
             S = np.asarray(A @ np.asarray(Bu @ Phi)).reshape(m, P2, self.T)
 
             def rows_for(lam):
-                w = wP(np.clip(lam, LAM_MIN, 1.0)).astype(np.float32)
+                w = wP(np.clip(lam, LAM_MIN, 1.0)).astype(np.float64)
                 F = np.einsum("qpt,p->qt", S, w) / (Nq @ w)[:, None]
                 return _trapz((F - step) ** 2, t)
 

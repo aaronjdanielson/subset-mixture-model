@@ -64,7 +64,7 @@ def job(name, seed):
 def run(workers):
     jobs = [(ds, s) for ds in ORDER for s in SEEDS if not (OUT / f"{ds}_s{s}.csv").exists()]
     ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, max_tasks_per_child=1) as ex:
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
         futs = [ex.submit(job, ds, s) for ds, s in jobs]
         for f in as_completed(futs):
             try:

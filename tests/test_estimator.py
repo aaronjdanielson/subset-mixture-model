@@ -183,16 +183,18 @@ try:
 except ImportError:          # pragma: no cover
     _HAVE_CHECKS = False
 
+# scikit-learn 1.6.0-1.7.0 cannot run this check on an estimator with categorical
+# input: it casts its data to int32 and then subtracts the float mean in place, which
+# raises before the estimator is called. Fixed in 1.7.1; 1.6.1 is the last release for
+# Python 3.9.
+_UNRUNNABLE_CHECKS = ({"check_positive_only_tag_during_fit"}
+                      if _HAVE_CHECKS and _SKLEARN_VERSION < (1, 7, 1) else set())
 
-def _expected_failed_checks(estimator):
-    # In scikit-learn 1.6.0-1.7.0 this check casts its data to int32 for an estimator
-    # with categorical input and then subtracts the float mean in place, which raises
-    # before the estimator is called. Fixed in 1.7.1; 1.6.1 is the last release for
-    # Python 3.9.
-    if _SKLEARN_VERSION < (1, 7, 1):
-        return {"check_positive_only_tag_during_fit":
-                "scikit-learn < 1.7.1 fails inside the check for categorical input"}
-    return {}
+
+def _check_name(check):
+    while hasattr(check, "func"):          # unwrap functools.partial
+        check = check.func
+    return check.__name__
 
 
 if _HAVE_CHECKS:
@@ -201,8 +203,10 @@ if _HAVE_CHECKS:
                                patience=5),
         SubsetMixtureRegressor(cells="kernel", order_gamma=(0.0,), bandwidths=(0.5, 1.0),
                                n_folds=2, epochs=20, patience=5),
-    ], expected_failed_checks=_expected_failed_checks)
+    ])
     def test_scikit_learn_estimator_checks(estimator, check):
+        if _check_name(check) in _UNRUNNABLE_CHECKS:
+            pytest.skip("scikit-learn < 1.7.1 cannot run this check on categorical input")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             check(estimator)
