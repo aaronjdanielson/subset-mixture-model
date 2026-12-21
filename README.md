@@ -440,14 +440,15 @@ method, and seed, and the LaTeX tables to `paper/tables/`.
 To cite the software, use its Zenodo record. The DOI
 [10.5281/zenodo.25245139](https://doi.org/10.5281/zenodo.25245139) always resolves to
 the latest release; each release also has its own DOI (2.0.0:
-[10.5281/zenodo.25245140](https://doi.org/10.5281/zenodo.25245140)).
+[10.5281/zenodo.25245140](https://doi.org/10.5281/zenodo.25245140); 2.0.1:
+[10.5281/zenodo.25296566](https://doi.org/10.5281/zenodo.25296566)).
 
 ```bibtex
 @software{danielson2026smm,
   title   = {subset-mixture-model},
   author  = {Danielson, Aaron John},
   year    = {2026},
-  version = {2.0.1},
+  version = {2.0.2},
   doi     = {10.5281/zenodo.25245139},
   url     = {https://github.com/aaronjdanielson/subset-mixture-model},
 }

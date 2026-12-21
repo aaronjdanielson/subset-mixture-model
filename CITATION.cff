@@ -11,8 +11,8 @@ authors:
     given-names: Aaron John
     affiliation: "The University of Texas at Austin"
 license: MIT
-version: 2.0.1
-date-released: 2026-12-16
+version: 2.0.2
+date-released: 2026-12-20
 doi: 10.5281/zenodo.25245139
 repository-code: "https://github.com/aaronjdanielson/subset-mixture-model"
 url: "https://pypi.org/project/subset-mixture-model/"

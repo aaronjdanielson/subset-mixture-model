@@ -4,6 +4,40 @@ All notable changes to `subset-mixture-model` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/); the project uses semantic
 versioning.
 
+## [2.0.2]
+
+The installed package is unchanged from 2.0.1. This release archives corrected
+experiment scripts and the data scripts used to reproduce the paper.
+
+### Fixed (results change)
+- **CRPS-tuned categorical kernel baseline** (`LiRacineCRPS` in
+  `experiments/kernel_baseline.py`) evaluated its objective in single precision.
+  L-BFGS-B takes its gradient from finite differences with steps of about 1e-8, below
+  the resolution of float32, so the search stopped short of the optimum and the
+  selected bandwidths depended on the machine. The objective is now evaluated in
+  double precision.
+- **Kernel-cell CRPS on SGEMM** (`experiments/hsmm_large.py`) is integrated over
+  16,384 grid points instead of 2,048. The bandwidths selected on SGEMM are small,
+  and the coarser grid overstated the CRPS by up to 0.5%.
+
+### Added
+- `experiments/download_data.py` downloads the benchmark datasets, builds the splits
+  used in the paper, and verifies them by checksum; `experiments/run_all.sh` now
+  calls it.
+- `experiments/download_nba.py` retrieves the NBA attendance data from the
+  statistics interface of NBA.com. A reported attendance of 0 is treated as missing,
+  except for the Toronto Raptors home games played without spectators (2021-12-31 to
+  2022-02-12).
+- Reproduction steps in the README.
+- `catboost`, `pyarrow`, and `requests` in the `experiments` extra.
+
+### Changed
+- The scikit-learn estimator check that scikit-learn 1.6.0-1.7.0 cannot run on
+  categorical input is now skipped, with the reason, instead of being marked as an
+  expected failure.
+- `experiments/liracine_crps_bench.py` no longer passes `max_tasks_per_child` to
+  `ProcessPoolExecutor`, which can hang on Python 3.11.
+
 ## [2.0.1]
 
 Fixes from a review of the 2.0.0 release.
