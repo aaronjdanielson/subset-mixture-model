@@ -1,5 +1,7 @@
 import HSMM.SharedFeatures
 import HSMM.RiskProposition
+import HSMM.Attenuation
+import HSMM.CRPSAttenuation
 
 /-!
 # Audit
@@ -35,6 +37,16 @@ namespace HSMM
 #guard_msgs in #print axioms Risk.proposition_3_iii
 /-- info: 'HSMM.Risk.proposition_3_iv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Risk.proposition_3_iv
+/-- info: 'HSMM.Model.rowWeight_increment_mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Model.rowWeight_increment_mono
+/-- info: 'HSMM.Attenuation.attenuation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Attenuation.attenuation
+/-- info: 'HSMM.Attenuation.exact_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Attenuation.exact_iff
+/-- info: 'HSMM.Attenuation.additive_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Attenuation.additive_bound
+/-- info: 'HSMM.CRPSAttenuation.threshold_identity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CRPSAttenuation.threshold_identity
 
 /-- The hyperparameters of the paper, with two binary features, all their nonempty subsets, and
 two training rows with responses 0 and 1: the hypothesis `0 < σ̂²` of Propositions 1 and 2 and

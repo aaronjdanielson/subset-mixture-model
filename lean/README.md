@@ -9,10 +9,13 @@ included.
 | Proposition 1 (kernel cells) | `HSMM.Model.proposition_1` | `HSMM/Provenance.lean` |
 | Corollary 1 (shared features) | `HSMM.Model.corollary_1` | `HSMM/SharedFeatures.lean` |
 | Corollary 1, mean weights, both cell families | `corollary_1_student`, `corollary_1_kernel` | `HSMM/SharedFeatures.lean` |
+| Text after Corollary 1: gain from one further agreement | `rowWeight_increment`, `rowWeight_increment_mono` | `HSMM/SharedFeatures.lean` |
 | Proposition 2 (predictive mean) | `proposition_2_student`, `proposition_2_kernel` | `HSMM/Provenance.lean` |
 | Representation of the expected CRPS | `HSMM.Risk.risk_eq` | `HSMM/Risk.lean` |
 | Proposition 3 (i)-(iv) | `HSMM.Risk.proposition_3_i` to `proposition_3_iv` | `HSMM/RiskProposition.lean` |
 | Text after Proposition 3: location shift, best fraction for a fixed parent | `var_shift`, `risk_fixed_parent`, `optimal_fraction` | `HSMM/RiskProposition.lean` |
+| Attenuation of low-order effects: identity, exact recovery, main effects of equal variance | `HSMM.Attenuation.attenuation`, `exact_iff`, `additive_bound` | `HSMM/Attenuation.lean` |
+| Attenuation for the expected CRPS, and finiteness of the expected CRPS | `HSMM.CRPSAttenuation.threshold_identity`, `excess_crps`, `score_finite` | `HSMM/CRPSAttenuation.lean` |
 
 `HSMM/Model.lean` defines the model as in Section 3 of the paper: cells, borrowing fractions,
 parent weights, Student-t and kernel cells, and mixture weights. The parent weights are computed
@@ -43,5 +46,11 @@ show up there), and it shows that the hypotheses of the theorems can be satisfie
 - The variances `V_u` enter as the formulas in the paper. That they are the variances of the cell
   distributions is not proved; the results need only that they are nonnegative, which is.
 - Proposition 3 concerns empirical distribution functions with fixed weights, as in the paper.
+- The attenuation results take the orthogonal decomposition of a function of independent features
+  as given. The paper cites a proof (O'Donnell 2014, *Analysis of Boolean Functions*, Theorem 8.35).
+  The version for the expected CRPS assumes a finite input distribution and fixed weights, takes the
+  decomposition at every threshold as a hypothesis for the true conditional distribution functions and
+  the subset distribution functions, and requires the squared norms of the effects to be measurable in
+  the threshold. It does not construct the effects from a joint law.
 - Cross-fitting, the optimization of the mixture weights, and the Python implementation are not
   covered.

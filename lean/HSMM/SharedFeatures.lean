@@ -164,6 +164,48 @@ theorem betaX_mono (hw : ValidWeights M.R (M.lam x) ω) {i j : Fin n}
 theorem betaX_congr {i j : Fin n} (h : M.shared x i = M.shared x j) :
     M.betaX x ω i = M.betaX x ω j := by rw [betaX_eq, betaX_eq, h]
 
+/-! ### The gain from one further agreement -/
+
+variable (M x) in
+/-- The weight `β_i(x)` of a training row whose shared-feature set is `G` -/
+noncomputable def rowWeight (ω : Finset ι → Finset ι → ℝ) (G : Finset ι) : ℝ :=
+  ∑ s ∈ (M.support x).filter (fun s => s ⊆ G), M.stop x ω s / M.count x s
+
+theorem betaX_eq_rowWeight (i : Fin n) : M.betaX x ω i = M.rowWeight x ω (M.shared x i) :=
+  betaX_eq i
+
+/-- Agreement on one further feature `j` adds the terms of the observed subsets that contain `j`
+and whose other features are all shared. -/
+theorem rowWeight_increment {G : Finset ι} {j : ι} (hj : j ∉ G) :
+    M.rowWeight x ω (insert j G) - M.rowWeight x ω G
+      = ∑ s ∈ (M.support x).filter (fun s => j ∈ s ∧ s.erase j ⊆ G),
+          M.stop x ω s / M.count x s := by
+  have hu : (M.support x).filter (fun s => s ⊆ insert j G)
+      = (M.support x).filter (fun s => s ⊆ G)
+        ∪ (M.support x).filter (fun s => j ∈ s ∧ s.erase j ⊆ G) := by
+    rw [← filter_or]
+    refine filter_congr fun s _ => ?_
+    rw [subset_insert_iff]
+    by_cases hs : j ∈ s
+    · simp only [hs, true_and]
+      exact ⟨Or.inr, fun h => h.elim (fun h => (erase_subset j s).trans h) id⟩
+    · simp [hs, erase_eq_of_notMem hs]
+  have hd : Disjoint ((M.support x).filter (fun s => s ⊆ G))
+      ((M.support x).filter (fun s => j ∈ s ∧ s.erase j ⊆ G)) :=
+    disjoint_filter.2 fun s _ h h' => hj (h h'.1)
+  rw [rowWeight, rowWeight, hu, sum_union hd, add_sub_cancel_left]
+
+/-- The gain from one further agreement cannot decrease as the shared-feature set grows. -/
+theorem rowWeight_increment_mono (hw : ValidWeights M.R (M.lam x) ω) {G H : Finset ι} {j : ι}
+    (h : G ⊆ H) (hj : j ∉ H) :
+    M.rowWeight x ω (insert j G) - M.rowWeight x ω G
+      ≤ M.rowWeight x ω (insert j H) - M.rowWeight x ω H := by
+  rw [rowWeight_increment hj, rowWeight_increment fun hG => hj (h hG)]
+  refine sum_le_sum_of_subset_of_nonneg (fun s hs => ?_) fun s _ _ =>
+    div_nonneg (stop_nonneg hw s) (Nat.cast_nonneg _)
+  obtain ⟨h1, h2, h3⟩ := mem_filter.1 hs
+  exact mem_filter.2 ⟨h1, h2, h3.trans h⟩
+
 /-! ### Grouping by the shared-feature set -/
 
 variable (M x)

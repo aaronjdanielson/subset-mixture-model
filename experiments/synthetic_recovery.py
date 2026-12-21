@@ -60,11 +60,12 @@ def run_one(D, n=3000, seed=SEED):
     diag = weight_diagnostics(m.subsets_, m.weight_vector_)
     rank1, w1 = _rank_of(subs, w, ("x1",))
     rank23, w23 = _rank_of(subs, w, ("x2", "x3"))
+    _, w123 = _rank_of(subs, w, ("x1", "x2", "x3"))
     noise_mass = float(sum(wi for s, wi in zip(subs, w)
                            if all(f in {f"x{j}" for j in range(4, D + 1)} for f in s)))
     p = M.Predictive(mean=m.predict(te), kind=M.KIND_MIXTURE, smm=m, df=te)
     return dict(D=D, n=n, rank_x1=rank1, weight_x1=w1,
-                rank_x2x3=rank23, weight_x2x3=w23, noise_mass=noise_mass,
+                rank_x2x3=rank23, weight_x2x3=w23, weight_x1x2x3=w123, noise_mass=noise_mass,
                 H=diag["H"], N_eff=diag["N_eff"],
                 **{f"M{k}": v for k, v in diag["order_mass"].items()},
                 RMSE=M.score(p, te["y"].values)["RMSE"])
