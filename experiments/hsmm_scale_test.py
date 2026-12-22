@@ -4,7 +4,7 @@ so the SMMBoost and default LightGBM / CatBoost results printed by that script a
 
   sgemm         SGEMM GPU kernel performance (OpenML 44961), D = 14; response log(Run1),
                 Run1 recorded to 0.01 ms.
-  black_friday  Black Friday (OpenML 41540), D = 9; response Purchase, whole dollars.
+  black_friday  Black Friday (OpenML 41540), D = 9; response Purchase, whole numbers (currency not stated).
 
 The weights (and, for kernel cells, the bandwidth and gamma) are fitted on `--rows`
 training rows and `--rows` validation rows; cell statistics and predictions use every

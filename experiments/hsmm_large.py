@@ -6,9 +6,9 @@ Datasets (OpenML parquet files, kept in data/large/; `download` fetches them):
                 (ten with 2-4 levels, four binary) for all 241,600 feasible configurations.
                 Response log(Run1), the first of four timings, recorded to 0.01 ms.
   black_friday  Black Friday (OpenML 41540): 9 categorical fields of 166,821 purchases
-                (customer, product, gender, age band, occupation, city category, years in
-                the city, marital status, product category). Response Purchase, recorded in
-                whole dollars.
+                (gender, age band, occupation, city category, years in the city, marital
+                status, product categories 1-3; no customer or product identifiers). Response
+                Purchase, recorded as whole numbers (currency not stated).
 
 Protocol: five random 70/15/15 splits (seeds 42, 7, 13, 99, 2024; datasets.resplit), all
 features treated as categorical.
@@ -81,7 +81,7 @@ def load(name, path=None):
 
 
 def recorded(name, y):
-    """Recorded-outcome intervals: SGEMM timings to 0.01 ms, Black Friday whole dollars."""
+    """Recorded-outcome intervals: SGEMM timings to 0.01 ms, Black Friday whole numbers."""
     if name == "sgemm":
         r = np.round(np.exp(y), 2)
         return np.log(r - 0.005), np.log(r + 0.005)
