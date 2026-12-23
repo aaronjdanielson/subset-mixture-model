@@ -160,6 +160,8 @@ def tables():
                    ScRootShare=f"{100 * E.root.mean():.2f}",
                    ScHierLs=f"{E.hier_ls.mean():.3f}", ScCtrlLs=f"{E.ctrl_ls.mean():.3f}",
                    ScEqSplits=str(len(E)))
+        # statements of Sec. sec:root-controls and supplement S11
+        assert (gap > 0).all() and E.ctrl_ls.mean() > E.hier_ls.mean(), (gap, E)
         rows.append(f"H-SMM-K (fitted) & {len(E)} & {E.hier.mean():.4f} & {E.hier_ls.mean():.3f} & "
                     f"{100 * E.root.mean():.2f} \\\\")
         rows.append(f"Equal root mass, own kernels only & {len(E)} & {E.ctrl.mean():.4f} & "
@@ -189,6 +191,7 @@ def tables():
         if {True, False} <= set(S.hier):
             a_ = S[S.hier].set_index("seed").crps; b_ = S[~S.hier].set_index("seed").crps
             gsel = 100 * (a_ / b_.reindex(a_.index) - 1)
+            assert (gsel < 0).all() and set(S[~S.hier].mult) == {min(MULTS)}, (gsel, S)
             mac.update(ScSelGap=f"{abs(gsel.mean()):.1f}", ScSelWins=f"{int((gsel < 0).sum())}/{len(gsel)}",
                        ScSelSplits=str(len(gsel)))
     if au:

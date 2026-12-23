@@ -7,4 +7,5 @@ import HSMM.Risk
 import HSMM.RiskProposition
 import HSMM.Attenuation
 import HSMM.CRPSAttenuation
+import HSMM.CountWeights
 import HSMM.Check

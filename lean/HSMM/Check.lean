@@ -2,6 +2,7 @@ import HSMM.SharedFeatures
 import HSMM.RiskProposition
 import HSMM.Attenuation
 import HSMM.CRPSAttenuation
+import HSMM.CountWeights
 
 /-!
 # Audit
@@ -47,6 +48,14 @@ namespace HSMM
 #guard_msgs in #print axioms Attenuation.additive_bound
 /-- info: 'HSMM.CRPSAttenuation.threshold_identity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms CRPSAttenuation.threshold_identity
+/-- info: 'HSMM.CountWeights.proposition_4_i' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CountWeights.proposition_4_i
+/-- info: 'HSMM.CountWeights.proposition_4_ii' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CountWeights.proposition_4_ii
+/-- info: 'HSMM.CountWeights.proposition_4_ii_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CountWeights.proposition_4_ii_eq
+/-- info: 'HSMM.CountWeights.proposition_4_crossover' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CountWeights.proposition_4_crossover
 
 /-- The hyperparameters of the paper, with two binary features, all their nonempty subsets, and
 two training rows with responses 0 and 1: the hypothesis `0 < σ̂²` of Propositions 1 and 2 and
@@ -97,5 +106,8 @@ example (μ : Measure ℝ) [IsProbabilityMeasure μ] (hμ : Integrable (fun y =>
   exact (integrable_map_measure (f := fun y : ℝ => y + c) (g := fun y : ℝ => y)
     measurable_id.aestronglyMeasurable (measurable_id.add_const c).aemeasurable).2
     (hμ.add (integrable_const c))
+
+/-- The hypotheses of Proposition 4(ii) can be satisfied, with unequal factors. -/
+example : 0 < (1 : ℝ) ∧ 0 < (2 : ℝ) ∧ (3 / 8 : ℝ) ≤ 1 / 2 := by norm_num
 
 end HSMM

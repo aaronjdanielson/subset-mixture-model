@@ -422,7 +422,9 @@ method, and seed, and the LaTeX tables to `paper/tables/`.
 | NBA with predictors from earlier games (binned, or as an offset) | `hsmm_nba_continuous.py` |
 | Fourteen-feature Ames Housing | `hsmm_hd.py` |
 | Large data (SGEMM, Black Friday) | `hsmm_large.py` |
+| Pooling controls: parents or a smaller root share (benchmarks; SGEMM) | `hsmm_root_controls.py`, `sgemm_controls.py` |
 | Risk simulation | `hsmm_risk_sim.py` |
+| Additive versus alternating pair effects | `hsmm_mechanism_sim.py` |
 
 ---
 

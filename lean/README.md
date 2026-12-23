@@ -2,7 +2,7 @@
 
 Lean 4 proofs of the formal results in "Hierarchical Subset Mixtures for Probabilistic
 Regression with Categorical Predictors". Every result stated with a proof in the paper is
-included.
+included; for Proposition 4 the algebra is included and the limit argument is not (see below).
 
 | Paper | Theorem | File |
 |---|---|---|
@@ -16,6 +16,7 @@ included.
 | Text after Proposition 3: location shift, best fraction for a fixed parent | `var_shift`, `risk_fixed_parent`, `optimal_fraction` | `HSMM/RiskProposition.lean` |
 | Attenuation of low-order effects: identity, exact recovery, main effects of equal variance | `HSMM.Attenuation.attenuation`, `exact_iff`, `additive_bound` | `HSMM/Attenuation.lean` |
 | Attenuation for the expected CRPS, and finiteness of the expected CRPS | `HSMM.CRPSAttenuation.threshold_identity`, `excess_crps`, `score_finite` | `HSMM/CRPSAttenuation.lean` |
+| Proposition 4 (subset weights and count weights): parts (i) and (ii) and the crossover at 5/8, algebra only | `HSMM.CountWeights.proposition_4_i`, `proposition_4_ii`, `proposition_4_ii_eq`, `proposition_4_crossover` | `HSMM/CountWeights.lean` |
 
 `HSMM/Model.lean` defines the model as in Section 3 of the paper: cells, borrowing fractions,
 parent weights, Student-t and kernel cells, and mixture weights. The parent weights are computed
@@ -46,6 +47,11 @@ show up there), and it shows that the hypotheses of the theorems can be satisfie
 - The variances `V_u` enter as the formulas in the paper. That they are the variances of the cell
   distributions is not proved; the results need only that they are nonnegative, which is.
 - Proposition 3 concerns empirical distribution functions with fixed weights, as in the paper.
+- Proposition 4 is checked for the limiting forecasts `q P + (1 - q) Q`: the excess risk of such a
+  forecast, the weights of the product kernel and their odds, the lower bound with equality for
+  equal factors, and the crossover. The limit argument (convergence of the smoothed empirical
+  distribution functions, vanishing root share) and the equal weights of a fit that treats the
+  two features alike are not formalized.
 - The attenuation results take the orthogonal decomposition of a function of independent features
   as given. The paper cites a proof (O'Donnell 2014, *Analysis of Boolean Functions*, Theorem 8.35).
   The version for the expected CRPS assumes a finite input distribution and fixed weights, takes the
